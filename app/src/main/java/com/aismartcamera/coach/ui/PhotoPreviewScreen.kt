@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Share
@@ -30,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.aismartcamera.coach.data.VoiceLanguage
 import com.aismartcamera.coach.ui.theme.CoachGreen
 import java.io.File
@@ -39,8 +42,10 @@ fun PhotoPreviewScreen(
     photoUri: Uri,
     photoFile: File?,
     savedToGallery: Boolean,
+    previewVersion: Int,
     language: VoiceLanguage,
     onRetake: () -> Unit,
+    onFlipNow: () -> Unit,
     onSave: () -> Unit
 ) {
     val context = LocalContext.current
@@ -51,11 +56,31 @@ fun PhotoPreviewScreen(
             .background(Color.Black)
     ) {
         AsyncImage(
-            model = photoUri,
+            model = ImageRequest.Builder(context)
+                .data(photoUri)
+                .memoryCacheKey("${photoUri}_$previewVersion")
+                .diskCacheKey("${photoUri}_$previewVersion")
+                .build(),
             contentDescription = "Captured Photo",
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Fit
         )
+
+        // Quick Flip / Mirror button at top right
+        OutlinedButton(
+            onClick = onFlipNow,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(14.dp)
+        ) {
+            Icon(Icons.Default.Flip, contentDescription = "Mirror Photo", tint = Color.White)
+            Text(
+                text = if (language == VoiceLanguage.HINDI) " मिरर" else " Mirror",
+                color = Color.White
+            )
+        }
 
         Row(
             modifier = Modifier

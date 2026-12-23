@@ -1,6 +1,7 @@
 package com.aismartcamera.coach.vm
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,22 +13,33 @@ import com.aismartcamera.coach.data.SubjectDetection
 import com.aismartcamera.coach.data.VoiceLanguage
 import com.aismartcamera.coach.sensors.StabilitySensor
 import com.aismartcamera.coach.storage.GallerySaver
+import com.aismartcamera.coach.storage.ImageMirrorHelper
 import com.aismartcamera.coach.voice.VoiceCoach
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class CameraViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val _uiState = MutableStateFlow(CameraUiState())
+    private val prefs = application.getSharedPreferences("coach_prefs", Context.MODE_PRIVATE)
+
+    private val _uiState = MutableStateFlow(
+        CameraUiState(
+            mirrorFrontCamera = prefs.getBoolean("mirror_front", false),
+            mirrorBackCamera = prefs.getBoolean("mirror_back", false)
+        )
+    )
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
+
+    private val _previewVersion = MutableStateFlow(0)
+    val previewVersion: StateFlow<Int> = _previewVersion.asStateFlow()
 
     val stabilitySensor = StabilitySensor(application)
     private val voiceCoach = VoiceCoach(application)
@@ -48,7 +60,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectMode(mode: PhotoMode) {
         cancelCountdown()
-        _uiState.update { it.copy(mode = mode) }
+        _uiState.update { it.copy(mode = mode, selectedObjectIds = emptySet()) }
     }
 
     fun toggleAutoCapture() {
@@ -64,9 +76,25 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(showGrid = !it.showGrid) }
     }
 
+    fun toggleMirrorFront() {
+        _uiState.update {
+            val next = !it.mirrorFrontCamera
+            prefs.edit().putBoolean("mirror_front", next).apply()
+            it.copy(mirrorFrontCamera = next)
+        }
+    }
+
+    fun toggleMirrorBack() {
+        _uiState.update {
+            val next = !it.mirrorBackCamera
+            prefs.edit().putBoolean("mirror_back", next).apply()
+            it.copy(mirrorBackCamera = next)
+        }
+    }
+
     fun toggleCameraFacing() {
         cancelCountdown()
-        _uiState.update { it.copy(isFrontCamera = !it.isFrontCamera) }
+        _uiState.update { it.copy(isFrontCamera = !it.isFrontCamera, selectedObjectIds = emptySet()) }
     }
 
     fun setLanguage(language: VoiceLanguage) {
@@ -77,16 +105,51 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isFocused = focused) }
     }
 
+    /**
+     * Multi-object tap toggle: returns the normalized focus target (center of selected objects),
+     * or null if tap did not hit any detected item.
+     */
+    fun onPreviewTapped(normX: Float, normY: Float): Pair<Float, Float>? {
+        val state = _uiState.value
+        if (state.mode != PhotoMode.OBJECT && state.mode != PhotoMode.GROUP) return null
+
+        val hit = state.guidance.detectedItems.firstOrNull { item ->
+            item.id != null && item.box.contains(normX, normY)
+        } ?: return null
+
+        val hitId = hit.id ?: return null
+        val updatedSet = state.selectedObjectIds.toMutableSet().apply {
+            if (contains(hitId)) remove(hitId) else add(hitId)
+        }
+        _uiState.update { it.copy(selectedObjectIds = updatedSet) }
+        cancelCountdown()
+
+        val selectedBoxes = state.guidance.detectedItems
+            .filter { it.id != null && updatedSet.contains(it.id) }
+            .map { it.box }
+        return if (selectedBoxes.isNotEmpty()) {
+            val cx = (selectedBoxes.minOf { it.left } + selectedBoxes.maxOf { it.right }) / 2f
+            val cy = (selectedBoxes.minOf { it.top } + selectedBoxes.maxOf { it.bottom }) / 2f
+            cx to cy
+        } else null
+    }
+
+    fun clearObjectSelection() {
+        _uiState.update { it.copy(selectedObjectIds = emptySet()) }
+        cancelCountdown()
+    }
+
     fun onAnalysisResult(subject: SubjectDetection, quality: QualityMetrics) {
         val state = _uiState.value
-        if (state.capturedPhotoUri != null || state.isCapturing) return
+        if (state.capturedPhotoUri != null || state.isCapturing || state.isProcessingPhoto) return
 
         val guidance = GuidanceEngine.evaluate(
             mode = state.mode,
             subject = subject,
             quality = quality,
             sensor = stabilitySensor.currentState,
-            isFocused = state.isFocused
+            isFocused = state.isFocused,
+            selectedObjectIds = state.selectedObjectIds
         )
 
         _uiState.update { it.copy(guidance = guidance) }
@@ -141,20 +204,47 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun requestManualCapture() {
         cancelCountdown()
-        if (_uiState.value.isCapturing) return
+        if (_uiState.value.isCapturing || _uiState.value.isProcessingPhoto) return
         _uiState.update { it.copy(isCapturing = true) }
         triggerCaptureCallback?.invoke()
     }
 
     fun onPhotoCaptured(file: File) {
-        lastCapturedFile = file
-        _uiState.update {
-            it.copy(
-                capturedPhotoUri = Uri.fromFile(file),
-                savedToGallery = false,
-                isCapturing = false,
-                countdownSeconds = null
-            )
+        val state = _uiState.value
+        val shouldMirror = if (state.isFrontCamera) state.mirrorFrontCamera else state.mirrorBackCamera
+        _uiState.update { it.copy(isProcessingPhoto = true) }
+
+        viewModelScope.launch {
+            val processed = withContext(Dispatchers.IO) {
+                ImageMirrorHelper.processCapturedFile(file, mirrorHorizontal = shouldMirror)
+            }
+            lastCapturedFile = processed
+            _previewVersion.value += 1
+            _uiState.update {
+                it.copy(
+                    capturedPhotoUri = Uri.fromFile(processed),
+                    savedToGallery = false,
+                    isCapturing = false,
+                    isProcessingPhoto = false,
+                    countdownSeconds = null
+                )
+            }
+        }
+    }
+
+    fun flipCapturedPhotoNow() {
+        val file = lastCapturedFile ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                ImageMirrorHelper.flipFileHorizontally(file)
+            }
+            _previewVersion.value += 1
+            _uiState.update {
+                it.copy(
+                    savedToGallery = false,
+                    statusToast = if (it.language == VoiceLanguage.HINDI) "फोटो पलट दी गई" else "Photo flipped"
+                )
+            }
         }
     }
 
@@ -162,6 +252,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 isCapturing = false,
+                isProcessingPhoto = false,
                 countdownSeconds = null,
                 statusToast = errorMessage
             )
@@ -195,7 +286,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 capturedPhotoUri = null,
                 savedToGallery = false,
                 countdownSeconds = null,
-                isCapturing = false
+                isCapturing = false,
+                isProcessingPhoto = false
             )
         }
     }

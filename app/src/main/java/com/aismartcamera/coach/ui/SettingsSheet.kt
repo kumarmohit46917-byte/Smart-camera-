@@ -30,6 +30,8 @@ fun SettingsSheet(
     onToggleAutoCapture: () -> Unit,
     onToggleVoice: () -> Unit,
     onToggleGrid: () -> Unit,
+    onToggleMirrorFront: () -> Unit,
+    onToggleMirrorBack: () -> Unit,
     onSelectLanguage: (VoiceLanguage) -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -43,7 +45,7 @@ fun SettingsSheet(
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
             SettingToggleRow(
                 title = if (state.language == VoiceLanguage.HINDI) "ऑटो फोटो क्लिक (Auto Capture)" else "Auto Capture",
@@ -58,13 +60,25 @@ fun SettingsSheet(
                 onCheckedChange = { onToggleVoice() }
             )
             SettingToggleRow(
+                title = if (state.language == VoiceLanguage.HINDI) "मिरर फोटो — फ्रंट कैमरा" else "Mirror Front Camera Photo",
+                subtitle = if (state.language == VoiceLanguage.HINDI) "OFF = असली सीधी फोटो, ON = मिरर (उल्टी) फोटो" else "OFF = true-to-life, ON = mirrored selfie",
+                checked = state.mirrorFrontCamera,
+                onCheckedChange = { onToggleMirrorFront() }
+            )
+            SettingToggleRow(
+                title = if (state.language == VoiceLanguage.HINDI) "मिरर फोटो — बैक कैमरा" else "Mirror Back Camera Photo",
+                subtitle = if (state.language == VoiceLanguage.HINDI) "OFF = नॉर्मल फोटो, ON = मिरर फोटो" else "OFF = normal photo, ON = flipped horizontally",
+                checked = state.mirrorBackCamera,
+                onCheckedChange = { onToggleMirrorBack() }
+            )
+            SettingToggleRow(
                 title = if (state.language == VoiceLanguage.HINDI) "कंपोजिशन ग्रिड" else "Composition Grid",
                 subtitle = if (state.language == VoiceLanguage.HINDI) "Rule of Thirds लाइनें दिखाएं" else "Show rule-of-thirds lines",
                 checked = state.showGrid,
                 onCheckedChange = { onToggleGrid() }
             )
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             Text(
                 text = if (state.language == VoiceLanguage.HINDI) "भाषा (Language)" else "Language",
                 fontWeight = FontWeight.SemiBold
@@ -79,13 +93,13 @@ fun SettingsSheet(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
             Text(
-                text = "Privacy: 100% on-device AI analysis. No INTERNET permission, no server uploads.",
+                text = "Privacy: 100% on-device AI. No INTERNET permission, no uploads.",
                 fontSize = 12.sp,
                 color = Color.LightGray
             )
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(22.dp))
         }
     }
 }
@@ -100,7 +114,7 @@ private fun SettingToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            .padding(vertical = 7.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {

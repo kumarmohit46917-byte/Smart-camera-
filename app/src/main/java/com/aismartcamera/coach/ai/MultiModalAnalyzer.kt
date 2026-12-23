@@ -6,6 +6,7 @@ import androidx.annotation.OptIn
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import com.aismartcamera.coach.data.DetectedItem
 import com.aismartcamera.coach.data.PhotoMode
 import com.aismartcamera.coach.data.QualityMetrics
 import com.aismartcamera.coach.data.SubjectDetection
@@ -18,10 +19,6 @@ import com.google.mlkit.vision.pose.PoseDetection
 import com.google.mlkit.vision.pose.PoseLandmark
 import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
 
-/**
- * Throttled on-device CameraX ImageAnalysis analyzer running the appropriate
- * ML Kit detector for the active PhotoMode plus Y-plane sharpness/lighting analysis.
- */
 class MultiModalAnalyzer(
     private val modeProvider: () -> PhotoMode,
     private val isFrontCameraProvider: () -> Boolean,
@@ -29,13 +26,14 @@ class MultiModalAnalyzer(
 ) : ImageAnalysis.Analyzer {
 
     private var lastAnalyzedMs = 0L
-    private val minIntervalMs = 220L // Balanced for smooth preview & battery
+    private val minIntervalMs = 220L
 
     private val faceDetector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
             .setMinFaceSize(0.12f)
+            .enableTracking()
             .build()
     )
 
@@ -93,10 +91,14 @@ class MultiModalAnalyzer(
             PhotoMode.SINGLE_PERSON, PhotoMode.GROUP -> {
                 faceDetector.process(inputImage)
                     .addOnSuccessListener { faces ->
-                        val boxes = faces.map { f ->
+                        val items = faces.map { f ->
                             val b = f.boundingBox
-                            normalizeBox(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
+                            DetectedItem(
+                                id = f.trackingId,
+                                box = normalizeBox(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
+                            )
                         }
+                        val boxes = items.map { it.box }
                         val unionBox = if (boxes.isNotEmpty()) {
                             RectF(
                                 boxes.minOf { it.left },
@@ -112,6 +114,7 @@ class MultiModalAnalyzer(
                         }
                         onResult(
                             SubjectDetection(
+                                items = items,
                                 boxes = boxes,
                                 primaryBox = if (mode == PhotoMode.GROUP) unionBox else boxes.maxByOrNull { it.width() * it.height() },
                                 eyesOpenOk = eyesOk,
@@ -153,6 +156,7 @@ class MultiModalAnalyzer(
 
                         onResult(
                             SubjectDetection(
+                                items = listOf(DetectedItem(id = 0, box = box)),
                                 boxes = listOf(box),
                                 primaryBox = box,
                                 headClippedTop = headClipped,
@@ -169,13 +173,18 @@ class MultiModalAnalyzer(
             PhotoMode.OBJECT -> {
                 objectDetector.process(inputImage)
                     .addOnSuccessListener { objects ->
-                        val boxes = objects.map { o ->
+                        val items = objects.map { o ->
                             val b = o.boundingBox
-                            normalizeBox(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
+                            DetectedItem(
+                                id = o.trackingId,
+                                box = normalizeBox(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
+                            )
                         }
+                        val boxes = items.map { it.box }
                         val primary = boxes.maxByOrNull { it.width() * it.height() }
                         onResult(
                             SubjectDetection(
+                                items = items,
                                 boxes = boxes,
                                 primaryBox = primary
                             ),
@@ -186,7 +195,6 @@ class MultiModalAnalyzer(
             }
 
             PhotoMode.LANDSCAPE, PhotoMode.DOCUMENT -> {
-                // Uses Y-plane quality & edge analysis + sensor tilt (zero wasted ML compute)
                 onResult(SubjectDetection(), quality)
                 imageProxy.close()
             }

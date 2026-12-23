@@ -1,9 +1,9 @@
 package com.aismartcamera.coach.ui
 
 import android.Manifest
-import android.os.Build
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.MediaStore
 import android.view.MotionEvent
 import android.widget.Toast
@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VolumeOff
@@ -73,6 +74,7 @@ import com.aismartcamera.coach.ai.MultiModalAnalyzer
 import com.aismartcamera.coach.data.GuidanceLevel
 import com.aismartcamera.coach.data.PhotoMode
 import com.aismartcamera.coach.data.VoiceLanguage
+import com.aismartcamera.coach.ui.theme.CoachAccent
 import com.aismartcamera.coach.ui.theme.CoachGreen
 import com.aismartcamera.coach.ui.theme.CoachRed
 import com.aismartcamera.coach.ui.theme.CoachYellow
@@ -86,6 +88,7 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by vm.uiState.collectAsStateWithLifecycle()
+    val previewVersion by vm.previewVersion.collectAsStateWithLifecycle()
 
     var hasPermission by remember {
         mutableStateOf(
@@ -97,20 +100,14 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasPermission = granted
-    }
+    ) { granted -> hasPermission = granted }
 
     val storagePermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) vm.saveCapturedPhotoToGallery()
-    }
+    ) { granted -> if (granted) vm.saveCapturedPhotoToGallery() }
 
     LaunchedEffect(Unit) {
-        if (!hasPermission) {
-            permissionLauncher.launch(Manifest.permission.CAMERA)
-        }
+        if (!hasPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
     LaunchedEffect(state.statusToast) {
@@ -126,21 +123,20 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
     }
 
     if (!hasPermission) {
-        PermissionDeniedScreen(
-            onRequestAgain = { permissionLauncher.launch(Manifest.permission.CAMERA) }
-        )
+        PermissionDeniedScreen(onRequestAgain = { permissionLauncher.launch(Manifest.permission.CAMERA) })
         return
     }
 
-    // Show Photo Preview screen after capture
     val capturedUri = state.capturedPhotoUri
     if (capturedUri != null) {
         PhotoPreviewScreen(
             photoUri = capturedUri,
             photoFile = vm.getLastCapturedFile(),
             savedToGallery = state.savedToGallery,
+            previewVersion = previewVersion,
             language = state.language,
             onRetake = { vm.retakePhoto() },
+            onFlipNow = { vm.flipCapturedPhotoNow() },
             onSave = {
                 if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
                     ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
@@ -241,10 +237,17 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
                     imageAnalysis
                 )
 
-                // Tap-to-focus support
+                // Smart Multi-Object Tap-to-Select + Autofocus
                 previewView.setOnTouchListener { view, event ->
-                    if (event.action == MotionEvent.ACTION_UP) {
-                        val point = previewView.meteringPointFactory.createPoint(event.x, event.y)
+                    if (event.action == MotionEvent.ACTION_UP && view.width > 0 && view.height > 0) {
+                        val normX = (event.x / view.width).coerceIn(0f, 1f)
+                        val normY = (event.y / view.height).coerceIn(0f, 1f)
+
+                        val focusNorm = vm.onPreviewTapped(normX, normY) ?: (normX to normY)
+                        val fx = focusNorm.first * view.width
+                        val fy = focusNorm.second * view.height
+
+                        val point = previewView.meteringPointFactory.createPoint(fx, fy)
                         val action = FocusMeteringAction.Builder(point)
                             .setAutoCancelDuration(3, TimeUnit.SECONDS)
                             .build()
@@ -269,21 +272,16 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // 1. Full-Screen Live Camera Preview
-        AndroidView(
-            factory = { previewView },
-            modifier = Modifier.fillMaxSize()
-        )
+        AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
 
-        // 2. Smart Visual Guidance Overlay (Grid, Horizon, Boxes, Directional Arrow, Countdown)
         GuidanceOverlay(
             guidance = state.guidance,
             mode = state.mode,
             showGrid = state.showGrid,
+            selectedObjectIds = state.selectedObjectIds,
             countdownSeconds = state.countdownSeconds
         )
 
-        // 3. Top Controls + Live AI Message Banner
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -297,17 +295,42 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color.Black.copy(alpha = 0.6f)
-                ) {
-                    Text(
-                        text = if (state.language == VoiceLanguage.HINDI) state.mode.labelHi else state.mode.labelEn,
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.6f)) {
+                        Text(
+                            text = if (state.language == VoiceLanguage.HINDI) state.mode.labelHi else state.mode.labelEn,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+
+                    if (state.selectedObjectIds.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = CoachAccent.copy(alpha = 0.9f),
+                            modifier = Modifier.clickable { vm.clearObjectSelection() }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = if (state.language == VoiceLanguage.HINDI) {
+                                        "${state.selectedObjectIds.size} चुना • हटाएं"
+                                    } else {
+                                        "${state.selectedObjectIds.size} selected"
+                                    },
+                                    color = Color.Black,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = Color.Black, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -326,34 +349,25 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
                         )
                     }
                     IconButton(onClick = { showSettings = true }) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Settings",
-                            tint = Color.White
-                        )
+                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White)
                     }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
 
-            // AI Guidance Message Pill
+            // Primary AI Guidance Pill
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = Color.Black.copy(alpha = 0.72f),
                 modifier = Modifier.border(1.5.dp, badgeColor, RoundedCornerShape(20.dp))
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(badgeColor)
-                    )
+                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(badgeColor))
                     Text(
                         text = state.guidance.messageFor(state.language),
                         color = Color.White,
@@ -362,9 +376,25 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
                     )
                 }
             }
+
+            // Camera Angle Coach Pill
+            state.guidance.angleTipFor(state.language)?.let { tip ->
+                Spacer(Modifier.height(5.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Black.copy(alpha = 0.55f)
+                ) {
+                    Text(
+                        text = tip,
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
         }
 
-        // 4. Bottom Mode Selector + Shutter Bar
+        // Bottom Mode Selector & Shutter Bar
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -403,27 +433,20 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
             Spacer(Modifier.height(14.dp))
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 28.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Gallery button
                 IconButton(
                     onClick = {
                         val intent = Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
                         context.startActivity(intent)
                     },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.15f))
+                    modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.15f))
                 ) {
                     Icon(Icons.Default.PhotoLibrary, contentDescription = "Gallery", tint = Color.White)
                 }
 
-                // Big Manual Shutter Button (always available)
                 Box(
                     modifier = Modifier
                         .size(78.dp)
@@ -435,13 +458,9 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
                         .background(if (state.guidance.readyForCapture) CoachGreen else Color.White)
                 )
 
-                // Front / Back Camera Switch
                 IconButton(
                     onClick = { vm.toggleCameraFacing() },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.15f))
+                    modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.15f))
                 ) {
                     Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
                 }
@@ -456,6 +475,8 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
             onToggleAutoCapture = { vm.toggleAutoCapture() },
             onToggleVoice = { vm.toggleVoice() },
             onToggleGrid = { vm.toggleGrid() },
+            onToggleMirrorFront = { vm.toggleMirrorFront() },
+            onToggleMirrorBack = { vm.toggleMirrorBack() },
             onSelectLanguage = { vm.setLanguage(it) }
         )
     }
@@ -464,10 +485,7 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
 @Composable
 private fun PermissionDeniedScreen(onRequestAgain: () -> Unit) {
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0A0A0C))
-            .padding(24.dp),
+        modifier = Modifier.fillMaxSize().background(Color(0xFF0A0A0C)).padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -484,9 +502,7 @@ private fun PermissionDeniedScreen(onRequestAgain: () -> Unit) {
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(20.dp))
-            Button(onClick = onRequestAgain) {
-                Text("Permission दें")
-            }
+            Button(onClick = onRequestAgain) { Text("Permission दें") }
         }
     }
 }
