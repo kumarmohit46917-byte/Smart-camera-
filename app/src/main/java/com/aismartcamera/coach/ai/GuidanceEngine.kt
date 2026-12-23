@@ -4,8 +4,10 @@ import android.graphics.RectF
 import com.aismartcamera.coach.data.DirectionHint
 import com.aismartcamera.coach.data.GuidanceLevel
 import com.aismartcamera.coach.data.GuidanceState
+import com.aismartcamera.coach.data.LightingType
 import com.aismartcamera.coach.data.PhotoMode
 import com.aismartcamera.coach.data.QualityMetrics
+import com.aismartcamera.coach.data.ReadinessBreakdown
 import com.aismartcamera.coach.data.SensorState
 import com.aismartcamera.coach.data.SubjectDetection
 import kotlin.math.abs
@@ -18,16 +20,14 @@ object GuidanceEngine {
         quality: QualityMetrics,
         sensor: SensorState,
         isFocused: Boolean,
-        selectedObjectIds: Set<Int> = emptySet()
+        selectedObjectIds: Set<Int> = emptySet(),
+        previousKey: String = "",
+        previousErrorScore: Float = 1f
     ): GuidanceState {
 
-        // Determine active target box:
-        // If user selected 1 or more objects/faces by tapping, frame ONLY their union!
         val selectedItems = if (selectedObjectIds.isNotEmpty()) {
             subject.items.filter { it.id != null && selectedObjectIds.contains(it.id) }
-        } else {
-            emptyList()
-        }
+        } else emptyList()
 
         val activePrimary: RectF? = when {
             selectedItems.isNotEmpty() -> RectF(
@@ -39,65 +39,38 @@ object GuidanceEngine {
             else -> subject.primaryBox
         }
 
-        // Compute real-world photography angle tip from phone pitch
-        val angleHi: String?
-        val angleEn: String?
-        when (mode) {
-            PhotoMode.SINGLE_PERSON -> {
-                angleHi = when {
-                    sensor.pitchDegrees > 22f -> "टिप: फोन आंखों के लेवल (0°) पर रखें, सिर बड़ा नहीं दिखेगा"
-                    sensor.pitchDegrees < -18f -> "टिप: हल्का लो एंगल — दमदार/कॉन्फिडेंट लुक के लिए बढ़िया"
-                    else -> "एंगल सही: Eye-Level (नेचुरल पोर्ट्रेट)"
-                }
-                angleEn = when {
-                    sensor.pitchDegrees > 22f -> "Tip: Hold at eye level (0°) for natural face proportions"
-                    sensor.pitchDegrees < -18f -> "Tip: Low angle — bold, confident portrait look"
-                    else -> "Great angle: Eye-Level Portrait"
-                }
-            }
-            PhotoMode.FULL_BODY -> {
-                angleHi = when {
-                    sensor.pitchDegrees > 18f -> "टिप: कैमरा कमर के लेवल पर सीधा रखें ताकि पैर छोटे न दिखें"
-                    else -> "एंगल सही: Waist-Level (प्राकृतिक बॉडी अनुपात)"
-                }
-                angleEn = when {
-                    sensor.pitchDegrees > 18f -> "Tip: Lower camera to waist level for balanced proportions"
-                    else -> "Great angle: Waist-Level Full Body"
-                }
-            }
-            PhotoMode.OBJECT -> {
-                val p = abs(sensor.pitchDegrees)
-                angleHi = when {
-                    p >= 68f -> "एंगल: Flat-Lay (90° ऊपर से) — कई वस्तुओं के लिए बेस्ट"
-                    p in 30f..67f -> "एंगल: 45° 3D व्यू — सामने व ऊपर दोनों दिखेंगे"
-                    else -> "एंगल: Eye-Level (0° सामने से) — लेबल/प्रोडक्ट के लिए बेस्ट"
-                }
-                angleEn = when {
-                    p >= 68f -> "Angle: Flat-Lay (90° overhead) — great for spreads"
-                    p in 30f..67f -> "Angle: 45° Three-Quarter — adds natural depth"
-                    else -> "Angle: Eye-Level (0° straight-on) — best for labels"
-                }
-            }
-            PhotoMode.GROUP -> {
-                angleHi = "टिप: फोन सीधा रखें, किनारे के लोगों को हल्का अंदर झुकाएं"
-                angleEn = "Tip: Keep level & curve outer people slightly inward"
-            }
-            PhotoMode.LANDSCAPE -> {
-                angleHi = "टिप: Horizon लाइन बिल्कुल सीधी रखें"
-                angleEn = "Tip: Keep the horizon line level"
-            }
-            PhotoMode.DOCUMENT -> {
-                angleHi = "टिप: कागज के ऊपर बिल्कुल 90° सीधा पकड़ें"
-                angleEn = "Tip: Hold flat at 90° directly above page"
-            }
+        // Composition technique per category
+        val (compHi, compEn) = when (mode) {
+            PhotoMode.SINGLE_PERSON, PhotoMode.SELFIE -> "Rule of Thirds (आंखें ऊपर)" to "Rule of Thirds (Eyes Upper Third)"
+            PhotoMode.FULL_BODY -> "Waist-Level + Headroom" to "Waist-Level + Headroom"
+            PhotoMode.GROUP -> "Balanced Group Spacing" to "Balanced Group Spacing"
+            PhotoMode.FOOD -> "45° या Flat-Lay (90°)" to "45° or Flat-Lay (90°)"
+            PhotoMode.PRODUCT -> "Center / 45° Depth" to "Center / 45° Depth"
+            PhotoMode.OBJECT -> "Clean Center / Thirds" to "Clean Center / Thirds"
+            PhotoMode.NATURE, PhotoMode.LANDSCAPE -> "Level Horizon + Thirds" to "Level Horizon + Thirds"
+            PhotoMode.ARCHITECTURE -> "Symmetry & Vertical Lines" to "Symmetry & Vertical Lines"
+            PhotoMode.PET -> "Eye-Level with Pet" to "Eye-Level with Pet"
+            PhotoMode.MACRO -> "Close Detail + Stability" to "Close Detail + Stability"
+            PhotoMode.NIGHT -> "Max Stability + Light" to "Max Stability + Light"
+            PhotoMode.DOCUMENT -> "Strict 90° Overhead" to "Strict 90° Overhead"
         }
 
-        val checkLight = !quality.isLowLight && !quality.isOverExposed && !quality.isBacklit
+        val (angleHi, angleEn) = angleAdvice(mode, sensor.pitchDegrees)
+
+        val checkLight = when (mode) {
+            PhotoMode.NIGHT -> !quality.isOverExposed
+            else -> !quality.isLowLight && !quality.isOverExposed && !quality.isBacklit
+        }
+        val checkBg = when (mode) {
+            PhotoMode.SINGLE_PERSON, PhotoMode.SELFIE, PhotoMode.PRODUCT, PhotoMode.OBJECT -> !quality.isBackgroundBusy
+            else -> true
+        }
         val checkStable = sensor.isStable
-        val checkSharp = quality.isSharp
+        val checkSharp = if (mode == PhotoMode.NIGHT) quality.sharpnessVariance > 90f else quality.isSharp
         val checkFocus = isFocused
-        var checkTilt = sensor.isLevel
+        var checkTilt = if (mode == PhotoMode.DOCUMENT) sensor.isFlatForDocument else sensor.isLevel
         var checkFraming = false
+        var errorScore = 0.6f
 
         var level = GuidanceLevel.BAD
         var direction = DirectionHint.NONE
@@ -105,85 +78,84 @@ object GuidanceEngine {
         var msgEn = ""
         var key = ""
 
-        if (quality.isLowLight) {
-            return makeState(
+        // Step 1: Lighting defects (except Night mode which expects low light)
+        if (mode != PhotoMode.NIGHT && quality.isLowLight) {
+            return buildState(
                 GuidanceLevel.BAD, DirectionHint.NONE,
-                "रोशनी कम है, थोड़ी अच्छी रोशनी वाली जगह पर आइए",
-                "Low light — move to a brighter spot",
-                angleHi, angleEn, "low_light", false,
-                countChecks(false, checkStable, checkSharp, checkFocus, checkTilt, false),
-                subject, activePrimary, quality, sensor
+                "रोशनी कम है — किसी खिड़की या लाइट की तरफ जाएं",
+                "Low light — move near a window or light source",
+                angleHi, angleEn, compHi, compEn, "low_light", false,
+                ReadinessBreakdown(false, false, checkFocus, checkSharp, checkStable, checkTilt, checkBg),
+                subject, activePrimary, quality, sensor, 0.9f, previousKey, previousErrorScore
             )
         }
         if (quality.isBacklit) {
-            return makeState(
+            return buildState(
                 GuidanceLevel.ADJUST, DirectionHint.NONE,
-                "पीछे से तेज रोशनी है, थोड़ा कोण बदलिए",
-                "Backlight detected — change angle slightly",
-                angleHi, angleEn, "backlight", false,
-                countChecks(false, checkStable, checkSharp, checkFocus, checkTilt, false),
-                subject, activePrimary, quality, sensor
+                "पीछे से तेज रोशनी है — अपनी दिशा बदलकर लाइट सामने लाएं",
+                "Backlight detected — shift angle so light hits subject's front",
+                angleHi, angleEn, compHi, compEn, "backlight", false,
+                ReadinessBreakdown(false, false, checkFocus, checkSharp, checkStable, checkTilt, checkBg),
+                subject, activePrimary, quality, sensor, 0.8f, previousKey, previousErrorScore
             )
         }
         if (quality.isOverExposed) {
-            return makeState(
+            return buildState(
                 GuidanceLevel.ADJUST, DirectionHint.NONE,
-                "रोशनी बहुत तेज है, थोड़ा छाया या कोण बदलिए",
-                "Too bright — adjust angle away from glare",
-                angleHi, angleEn, "overexposed", false,
-                countChecks(false, checkStable, checkSharp, checkFocus, checkTilt, false),
-                subject, activePrimary, quality, sensor
+                "रोशनी बहुत तेज है — थोड़ा छाया में आइए या कोण बदलिए",
+                "Harsh brightness — step into shade or adjust angle",
+                angleHi, angleEn, compHi, compEn, "overexposed", false,
+                ReadinessBreakdown(false, false, checkFocus, checkSharp, checkStable, checkTilt, checkBg),
+                subject, activePrimary, quality, sensor, 0.78f, previousKey, previousErrorScore
             )
         }
 
+        // Step 2: Mode-specific framing & composition
         when (mode) {
-            PhotoMode.SINGLE_PERSON -> {
+            PhotoMode.SINGLE_PERSON, PhotoMode.SELFIE -> {
                 if (activePrimary == null) {
-                    return makeState(
+                    return buildState(
                         GuidanceLevel.BAD, DirectionHint.NONE,
-                        "चेहरा कैमरे के सामने लाइए",
-                        "Bring the face into the frame",
-                        angleHi, angleEn, "no_face", false,
-                        countChecks(checkLight, checkStable, checkSharp, checkFocus, checkTilt, false),
-                        subject, null, quality, sensor
+                        "चेहरा कैमरे के सामने लाइए", "Bring the face into the frame",
+                        angleHi, angleEn, compHi, compEn, "no_face", false,
+                        ReadinessBreakdown(false, checkLight, checkFocus, checkSharp, checkStable, checkTilt, checkBg),
+                        subject, null, quality, sensor, 0.95f, previousKey, previousErrorScore
                     )
                 }
-                val cx = activePrimary.centerX()
-                val cy = activePrimary.centerY()
-                val h = activePrimary.height()
+                val cx = activePrimary.centerX(); val cy = activePrimary.centerY(); val h = activePrimary.height()
+                errorScore = (abs(cx - 0.5f) + abs(cy - 0.36f) + abs(h - 0.34f) * 0.5f).coerceIn(0f, 1f)
                 when {
                     activePrimary.top < 0.06f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.UP
-                        msgHi = "कैमरा थोड़ा ऊपर कीजिए"; msgEn = "Tilt camera slightly up"; key = "up"
+                        msgHi = "सिर कट रहा है, फोन थोड़ा ऊपर कीजिए"; msgEn = "Head too close to top — tilt slightly up"; key = "up"
                     }
                     h < 0.16f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.MOVE_CLOSER
-                        msgHi = "थोड़ा पास जाइए"; msgEn = "Move a bit closer"; key = "closer"
+                        msgHi = "चेहरा छोटा है, थोड़ा पास जाइए"; msgEn = "Subject is far — move a bit closer"; key = "closer"
                     }
                     h > 0.62f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.MOVE_BACK
-                        msgHi = "कैमरे को थोड़ा दूर कीजिए"; msgEn = "Move camera slightly back"; key = "back"
+                        msgHi = "कैमरा बहुत पास है, थोड़ा दूर कीजिए"; msgEn = "Too close — step slightly back"; key = "back"
                     }
                     cx > 0.60f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.RIGHT
-                        msgHi = "कैमरा थोड़ा दाईं तरफ घुमाइए"; msgEn = "Move camera slightly right"; key = "right"
+                        msgHi = "Phone थोड़ा दाईं ओर घुमाइए — चेहरा दाएं है"; msgEn = "Pan slightly right — subject is too far right"; key = "right"
                     }
                     cx < 0.40f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.LEFT
-                        msgHi = "कैमरा थोड़ा बाईं तरफ कीजिए"; msgEn = "Move camera slightly left"; key = "left"
+                        msgHi = "Phone थोड़ा बाईं ओर कीजिए — चेहरा बाएं है"; msgEn = "Pan slightly left — subject is too far left"; key = "left"
                     }
                     cy > 0.50f -> {
-                        // Eyes look best in upper third (Rule of Thirds!)
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.DOWN
-                        msgHi = "चेहरा ऊपर-मध्य में लाने के लिए हल्का नीचे कीजिए"; msgEn = "Shift slightly down so eyes sit in upper third"; key = "down"
+                        msgHi = "ऊपर खाली जगह ज़्यादा है, हल्का नीचे कीजिए"; msgEn = "Too much headroom — tilt slightly down"; key = "down"
                     }
                     cy < 0.22f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.UP
-                        msgHi = "सिर के ऊपर जगह के लिए हल्का ऊपर कीजिए"; msgEn = "Tilt slightly up for headroom"; key = "up"
+                        msgHi = "सिर के ऊपर जगह दें, हल्का ऊपर कीजिए"; msgEn = "Add headroom — tilt slightly up"; key = "up"
                     }
                     !subject.eyesOpenOk -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.NONE
-                        msgHi = "आंखें खुली रखिए और कैमरे में देखिए"; msgEn = "Keep eyes open and look ahead"; key = "eyes"
+                        msgHi = "आंखें खुली रखें और कैमरे में देखें"; msgEn = "Keep eyes open and look at lens"; key = "eyes"
                     }
                     else -> checkFraming = true
                 }
@@ -191,43 +163,43 @@ object GuidanceEngine {
 
             PhotoMode.FULL_BODY -> {
                 if (activePrimary == null) {
-                    return makeState(
+                    return buildState(
                         GuidanceLevel.BAD, DirectionHint.NONE,
-                        "पूरा शरीर फ्रेम में लाइए",
-                        "Bring the full body into the frame",
-                        angleHi, angleEn, "no_body", false,
-                        countChecks(checkLight, checkStable, checkSharp, checkFocus, checkTilt, false),
-                        subject, null, quality, sensor
+                        "पूरा शरीर फ्रेम में लाइए", "Bring the full body into the frame",
+                        angleHi, angleEn, compHi, compEn, "no_body", false,
+                        ReadinessBreakdown(false, checkLight, checkFocus, checkSharp, checkStable, checkTilt, checkBg),
+                        subject, null, quality, sensor, 0.95f, previousKey, previousErrorScore
                     )
                 }
+                errorScore = (abs(activePrimary.centerX() - 0.5f) + (if (subject.headClippedTop) 0.3f else 0f) + (if (subject.bodyClippedBottom) 0.3f else 0f)).coerceIn(0f, 1f)
                 when {
                     subject.headClippedTop && subject.bodyClippedBottom -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.MOVE_BACK
-                        msgHi = "थोड़ा पीछे जाइए ताकि पूरा शरीर दिखे"; msgEn = "Step back to fit full body"; key = "body_back"
+                        msgHi = "थोड़ा पीछे जाइए ताकि सिर से पैर तक दिखे"; msgEn = "Step back to fit head to toe"; key = "body_back"
                     }
                     subject.headClippedTop -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.UP
-                        msgHi = "सिर कट रहा है, कैमरा थोड़ा ऊपर कीजिए"; msgEn = "Head clipped — tilt camera up"; key = "head_up"
+                        msgHi = "सिर कट रहा है, फोन थोड़ा ऊपर कीजिए"; msgEn = "Head clipped — tilt camera up"; key = "head_up"
                     }
                     subject.bodyClippedBottom -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.DOWN
-                        msgHi = "पैर दिखाई नहीं दे रहे, थोड़ा नीचे और पीछे कीजिए"; msgEn = "Feet cut off — move down & back"; key = "feet_down"
+                        msgHi = "पैर कट रहे हैं, थोड़ा नीचे व पीछे कीजिए"; msgEn = "Feet cut off — move down & back"; key = "feet_down"
                     }
                     activePrimary.centerX() > 0.60f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.RIGHT
-                        msgHi = "कैमरा थोड़ा दाईं तरफ घुमाइए"; msgEn = "Move camera slightly right"; key = "right"
+                        msgHi = "Phone थोड़ा दाईं ओर घुमाइए"; msgEn = "Pan slightly right"; key = "right"
                     }
                     activePrimary.centerX() < 0.40f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.LEFT
-                        msgHi = "कैमरा थोड़ा बाईं तरफ कीजिए"; msgEn = "Move camera slightly left"; key = "left"
+                        msgHi = "Phone थोड़ा बाईं ओर कीजिए"; msgEn = "Pan slightly left"; key = "left"
                     }
                     activePrimary.height() < 0.45f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.MOVE_CLOSER
-                        msgHi = "व्यक्ति दूर है, थोड़ा पास जाइए"; msgEn = "Subject is far — move closer"; key = "closer"
+                        msgHi = "व्यक्ति दूर है, थोड़ा पास जाइए"; msgEn = "Move slightly closer"; key = "closer"
                     }
                     !subject.fullBodyVisible -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.MOVE_BACK
-                        msgHi = "थोड़ा पीछे हटकर पूरा शरीर दिखाइए"; msgEn = "Step back slightly for full body"; key = "body_fit"
+                        msgHi = "पूरा शरीर फिट करने के लिए थोड़ा पीछे हटें"; msgEn = "Step back slightly for full body"; key = "body_fit"
                     }
                     else -> checkFraming = true
                 }
@@ -235,97 +207,106 @@ object GuidanceEngine {
 
             PhotoMode.GROUP -> {
                 if (subject.faceCount == 0 || activePrimary == null) {
-                    return makeState(
+                    return buildState(
                         GuidanceLevel.BAD, DirectionHint.NONE,
-                        "सभी लोगों को फ्रेम में लाइए",
-                        "Bring everyone into the frame",
-                        angleHi, angleEn, "no_group", false,
-                        countChecks(checkLight, checkStable, checkSharp, checkFocus, checkTilt, false),
-                        subject, null, quality, sensor
+                        "सभी लोगों को फ्रेम में लाइए", "Bring everyone into the frame",
+                        angleHi, angleEn, compHi, compEn, "no_group", false,
+                        ReadinessBreakdown(false, checkLight, checkFocus, checkSharp, checkStable, checkTilt, checkBg),
+                        subject, null, quality, sensor, 0.95f, previousKey, previousErrorScore
                     )
                 }
-                val edgeClipped = activePrimary.left < 0.04f || activePrimary.right > 0.96f ||
+                val clipped = activePrimary.left < 0.04f || activePrimary.right > 0.96f ||
                     activePrimary.top < 0.05f || activePrimary.bottom > 0.95f
+                errorScore = (abs(activePrimary.centerX() - 0.5f) + if (clipped) 0.4f else 0f).coerceIn(0f, 1f)
                 when {
-                    edgeClipped -> {
+                    clipped -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.MOVE_BACK
-                        msgHi = "सब लोग कट रहे हैं, थोड़ा पीछे जाइए"; msgEn = "Step back to fit everyone"; key = "group_back"
+                        msgHi = "किनारे के लोग कट रहे हैं, थोड़ा पीछे जाइए"; msgEn = "Step back to fit everyone cleanly"; key = "group_back"
                     }
                     activePrimary.centerX() > 0.59f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.RIGHT
-                        msgHi = "कैमरा थोड़ा दाईं तरफ घुमाइए"; msgEn = "Move camera slightly right"; key = "right"
+                        msgHi = "Phone थोड़ा दाईं ओर घुमाइए"; msgEn = "Pan slightly right"; key = "right"
                     }
                     activePrimary.centerX() < 0.41f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.LEFT
-                        msgHi = "कैमरा थोड़ा बाईं तरफ कीजिए"; msgEn = "Move camera slightly left"; key = "left"
+                        msgHi = "Phone थोड़ा बाईं ओर कीजिए"; msgEn = "Pan slightly left"; key = "left"
                     }
                     !subject.eyesOpenOk -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.NONE
-                        msgHi = "सब लोग कैमरे की ओर देखिए"; msgEn = "Everyone look at the camera"; key = "group_eyes"
+                        msgHi = "सभी लोग कैमरे की ओर देखें"; msgEn = "Everyone look at the camera"; key = "group_eyes"
                     }
                     else -> checkFraming = true
                 }
             }
 
-            PhotoMode.OBJECT -> {
+            PhotoMode.OBJECT, PhotoMode.PRODUCT, PhotoMode.FOOD, PhotoMode.PET, PhotoMode.MACRO -> {
                 if (selectedObjectIds.isNotEmpty() && selectedItems.isEmpty()) {
-                    return makeState(
+                    return buildState(
                         GuidanceLevel.BAD, DirectionHint.NONE,
-                        "चुनी हुई वस्तु फ्रेम से बाहर है, वापस लाइए",
-                        "Selected object(s) out of frame",
-                        angleHi, angleEn, "selected_lost", false,
-                        countChecks(checkLight, checkStable, checkSharp, checkFocus, checkTilt, false),
-                        subject, null, quality, sensor
+                        "चुनी हुई वस्तु फ्रेम से बाहर है", "Selected object(s) out of frame",
+                        angleHi, angleEn, compHi, compEn, "selected_lost", false,
+                        ReadinessBreakdown(false, checkLight, checkFocus, checkSharp, checkStable, checkTilt, checkBg),
+                        subject, null, quality, sensor, 0.9f, previousKey, previousErrorScore
                     )
                 }
                 if (activePrimary == null) {
-                    return makeState(
+                    return buildState(
                         GuidanceLevel.BAD, DirectionHint.NONE,
-                        "वस्तु को फ्रेम में लाएं (टैप करके 1 या ज़्यादा चुनें)",
-                        "Bring object(s) in view — tap to select 1 or more",
-                        angleHi, angleEn, "no_object", false,
-                        countChecks(checkLight, checkStable, checkSharp, checkFocus, checkTilt, false),
-                        subject, null, quality, sensor
+                        "वस्तु को फ्रेम में लाएं (टैप से 1 या ज़्यादा चुनें)",
+                        "Bring subject in view — tap to select 1 or more",
+                        angleHi, angleEn, compHi, compEn, "no_object", false,
+                        ReadinessBreakdown(false, checkLight, checkFocus, checkSharp, checkStable, checkTilt, checkBg),
+                        subject, null, quality, sensor, 0.9f, previousKey, previousErrorScore
                     )
                 }
-                val edgeClipped = activePrimary.left < 0.03f || activePrimary.right > 0.97f ||
+                val clipped = activePrimary.left < 0.03f || activePrimary.right > 0.97f ||
                     activePrimary.top < 0.04f || activePrimary.bottom > 0.96f
-                val countLabelHi = if (selectedItems.size > 1) "${selectedItems.size} वस्तुएं " else ""
-                val countLabelEn = if (selectedItems.size > 1) "${selectedItems.size} items " else ""
-
+                errorScore = (abs(activePrimary.centerX() - 0.5f) + abs(activePrimary.centerY() - 0.5f) + if (clipped) 0.35f else 0f).coerceIn(0f, 1f)
+                val minTargetSize = if (mode == PhotoMode.MACRO) 0.34f else 0.18f
                 when {
-                    edgeClipped || activePrimary.width() > 0.88f || activePrimary.height() > 0.88f -> {
+                    clipped || activePrimary.width() > 0.88f || activePrimary.height() > 0.88f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.MOVE_BACK
-                        msgHi = "${countLabelHi}कट रही है, थोड़ा पीछे कीजिए"; msgEn = "Move back to fit selected ${countLabelEn}".trim(); key = "obj_back"
+                        msgHi = "थोड़ा पीछे करें ताकि पूरा फ्रेम दिखे"; msgEn = "Step back to fit full selection"; key = "obj_back"
                     }
-                    activePrimary.width() < 0.18f && activePrimary.height() < 0.18f -> {
+                    activePrimary.width() < minTargetSize && activePrimary.height() < minTargetSize -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.MOVE_CLOSER
-                        msgHi = "थोड़ा पास जाइए"; msgEn = "Move closer to the selected object"; key = "obj_closer"
+                        msgHi = "थोड़ा पास जाइए (फोकस दूरी ध्यान रखें)"; msgEn = "Move slightly closer (check focus)"; key = "obj_closer"
                     }
                     activePrimary.centerX() > 0.61f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.RIGHT
-                        msgHi = "कैमरा थोड़ा दाईं तरफ घुमाइए"; msgEn = "Pan camera slightly right"; key = "right"
+                        msgHi = "Phone थोड़ा दाईं ओर घुमाइए"; msgEn = "Pan slightly right"; key = "right"
                     }
                     activePrimary.centerX() < 0.39f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.LEFT
-                        msgHi = "कैमरा थोड़ा बाईं तरफ कीजिए"; msgEn = "Pan camera slightly left"; key = "left"
+                        msgHi = "Phone थोड़ा बाईं ओर कीजिए"; msgEn = "Pan slightly left"; key = "left"
                     }
                     activePrimary.centerY() > 0.63f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.DOWN
-                        msgHi = "कैमरा थोड़ा नीचे कीजिए"; msgEn = "Tilt camera slightly down"; key = "down"
+                        msgHi = "Phone थोड़ा नीचे कीजिए"; msgEn = "Tilt slightly down"; key = "down"
                     }
                     activePrimary.centerY() < 0.37f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.UP
-                        msgHi = "कैमरा थोड़ा ऊपर कीजिए"; msgEn = "Tilt camera slightly up"; key = "up"
+                        msgHi = "Phone थोड़ा ऊपर कीजिए"; msgEn = "Tilt slightly up"; key = "up"
                     }
                     else -> checkFraming = true
                 }
             }
 
-            PhotoMode.LANDSCAPE -> {
+            PhotoMode.NATURE, PhotoMode.LANDSCAPE, PhotoMode.ARCHITECTURE -> {
+                errorScore = (abs(sensor.rollDegrees) / 20f).coerceIn(0f, 1f)
                 if (!sensor.isLevel) {
                     level = GuidanceLevel.ADJUST; direction = DirectionHint.TILT_LEVEL
-                    msgHi = "मोबाइल को सीधा रखिए (Horizon टेढ़ा है)"; msgEn = "Level the phone with the horizon"; key = "tilt"
+                    msgHi = "Horizon टेढ़ा है — फोन को बिल्कुल सीधा रखिए"; msgEn = "Tilted horizon — level your phone"; key = "tilt"
+                } else {
+                    checkFraming = true
+                }
+            }
+
+            PhotoMode.NIGHT -> {
+                errorScore = (sensor.stabilityVariance / 0.3f).coerceIn(0f, 1f)
+                if (!sensor.isStable) {
+                    level = GuidanceLevel.ADJUST; direction = DirectionHint.HOLD_STEADY
+                    msgHi = "नाइट फोटो: दोनों हाथों से फोन एकदम स्थिर रखें"; msgEn = "Night shot: hold phone completely still"; key = "night_steady"
                 } else {
                     checkFraming = true
                 }
@@ -333,10 +314,11 @@ object GuidanceEngine {
 
             PhotoMode.DOCUMENT -> {
                 checkTilt = sensor.isFlatForDocument
+                errorScore = if (!sensor.isFlatForDocument) 0.7f else (0.15f - quality.documentEdgeScore).coerceAtLeast(0f)
                 when {
                     !sensor.isFlatForDocument -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.TILT_LEVEL
-                        msgHi = "मोबाइल को कागज के ऊपर बिल्कुल सीधा रखिए"; msgEn = "Hold phone flat above the page"; key = "doc_flat"
+                        msgHi = "फोन कागज के ऊपर बिल्कुल 90° सीधा रखिए"; msgEn = "Hold phone flat at 90° above page"; key = "doc_flat"
                     }
                     quality.documentEdgeScore < 0.08f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.MOVE_BACK
@@ -347,73 +329,130 @@ object GuidanceEngine {
             }
         }
 
+        // Step 3: Side-light, busy background, stability, focus, sharpness
         if (checkFraming) {
+            errorScore = 0.1f
             when {
                 mode != PhotoMode.DOCUMENT && abs(sensor.rollDegrees) > 7.5f -> {
                     level = GuidanceLevel.ADJUST; direction = DirectionHint.TILT_LEVEL
-                    msgHi = "मोबाइल को सीधा रखिए"; msgEn = "Keep the phone level"; key = "tilt_level"
+                    msgHi = "फोन को सीधा रखिए"; msgEn = "Keep the phone level"; key = "tilt_level"
                 }
                 !sensor.isStable -> {
                     level = GuidanceLevel.ADJUST; direction = DirectionHint.HOLD_STEADY
-                    msgHi = "मोबाइल को स्थिर रखिए"; msgEn = "Hold the phone steady"; key = "steady"
+                    msgHi = "हाथ बिल्कुल स्थिर रखिए"; msgEn = "Hold the phone steady"; key = "steady"
                 }
                 !isFocused -> {
                     level = GuidanceLevel.ADJUST; direction = DirectionHint.NONE
-                    msgHi = "फोकस होने दीजिए"; msgEn = "Waiting for autofocus"; key = "focus"
+                    msgHi = "फोकस लॉक होने दीजिए"; msgEn = "Waiting for autofocus lock"; key = "focus"
                 }
-                !quality.isSharp -> {
+                !checkSharp -> {
                     level = GuidanceLevel.ADJUST; direction = DirectionHint.HOLD_STEADY
-                    msgHi = "फोटो धुंधली है, हाथ स्थिर रखिए"; msgEn = "Image looks soft — hold still"; key = "blur"
+                    msgHi = "इमेज सॉफ्ट है — स्थिर रखकर टैप-फोकस करें"; msgEn = "Soft focus — hold still or tap subject"; key = "blur"
+                }
+                !checkBg -> {
+                    // Advisory warning (doesn't hard-block capture but helps improve shot!)
+                    level = GuidanceLevel.ADJUST; direction = DirectionHint.NONE
+                    msgHi = "पीछे बैकग्राउंड बिखरा है — साफ़ जगह चुनें तो बेहतर रहेगा"; msgEn = "Busy background detected — cleaner spot improves shot"; key = "bg_busy"
+                }
+                quality.lightingType == LightingType.UNEVEN_SIDE_LEFT || quality.lightingType == LightingType.UNEVEN_SIDE_RIGHT -> {
+                    level = GuidanceLevel.PERFECT; direction = DirectionHint.NONE
+                    msgHi = "अच्छी फोटो! साइड लाइट है — तैयार"; msgEn = "Ready! Nice side lighting"; key = "perfect"
+                    errorScore = 0f
                 }
                 else -> {
                     level = GuidanceLevel.PERFECT; direction = DirectionHint.NONE
-                    msgHi = "बहुत बढ़िया! अब फोटो बिल्कुल सही है"; msgEn = "Perfect! Ready to capture"; key = "perfect"
+                    msgHi = "बहुत बढ़िया! अब फोटो बिल्कुल तैयार है"; msgEn = "Excellent! Ready to capture"; key = "perfect"
+                    errorScore = 0f
                 }
             }
         }
 
         val ready = level == GuidanceLevel.PERFECT && checkLight && checkStable && checkSharp && checkFocus && checkTilt && checkFraming
-        return makeState(
-            level, direction, msgHi, msgEn, angleHi, angleEn, key, ready,
-            countChecks(checkLight, checkStable, checkSharp, checkFocus, checkTilt, checkFraming),
-            subject, activePrimary, quality, sensor
+        return buildState(
+            level, direction, msgHi, msgEn, angleHi, angleEn, compHi, compEn, key, ready,
+            ReadinessBreakdown(checkFraming, checkLight, checkFocus, checkSharp, checkStable, checkTilt, checkBg),
+            subject, activePrimary, quality, sensor, errorScore, previousKey, previousErrorScore
         )
     }
 
-    private fun countChecks(vararg checks: Boolean): Int = checks.count { it }
+    private fun angleAdvice(mode: PhotoMode, pitchDeg: Float): Pair<String, String> {
+        val p = abs(pitchDeg)
+        return when (mode) {
+            PhotoMode.SINGLE_PERSON, PhotoMode.SELFIE -> when {
+                pitchDeg > 22f -> "टिप: आंखों के लेवल (0°) पर रखें" to "Tip: Keep at eye level (0°)"
+                pitchDeg < -18f -> "टिप: लो एंगल — दमदार लुक" to "Tip: Low angle — bold look"
+                else -> "एंगल: Eye-Level (बेस्ट पोर्ट्रेट)" to "Angle: Eye-Level (best)"
+            }
+            PhotoMode.FULL_BODY -> when {
+                pitchDeg > 18f -> "टिप: कमर के लेवल पर सीधा रखें" to "Tip: Hold at waist level"
+                else -> "एंगल: Waist-Level (सही अनुपात)" to "Angle: Waist-Level"
+            }
+            PhotoMode.FOOD, PhotoMode.PRODUCT, PhotoMode.OBJECT -> when {
+                p >= 68f -> "एंगल: Flat-Lay (90° ऊपर से)" to "Angle: Flat-Lay (90°)"
+                p in 30f..67f -> "एंगल: 45° Three-Quarter (गहराई)" to "Angle: 45° 3D Depth"
+                else -> "एंगल: Eye-Level (0° सामने से)" to "Angle: Eye-Level (0°)"
+            }
+            PhotoMode.PET -> "टिप: जानवर की आंखों के लेवल पर झुकें" to "Tip: Crouch to pet's eye level"
+            PhotoMode.MACRO -> "टिप: फोन स्थिर रखें, बहुत पास न सटाएं" to "Tip: Hold steady at min focus"
+            PhotoMode.ARCHITECTURE -> "टिप: दीवारें सीधी रखने के लिए फोन सीधा रखें" to "Tip: Keep vertical lines straight"
+            PhotoMode.NIGHT -> "टिप: किसी सहारे पर टिकाकर क्लिक करें" to "Tip: Brace hands for crisp night shot"
+            PhotoMode.GROUP -> "टिप: फोन सीधा रखें, किनारे हल्के अंदर मोड़ें" to "Tip: Level phone, curve group edges"
+            PhotoMode.NATURE, PhotoMode.LANDSCAPE -> "टिप: Horizon लाइन बिल्कुल सीधी रखें" to "Tip: Keep horizon perfectly level"
+            PhotoMode.DOCUMENT -> "टिप: कागज के ऊपर 90° सीधा पकड़ें" to "Tip: Hold flat at 90° above page"
+        }
+    }
 
-    private fun makeState(
+    private fun buildState(
         level: GuidanceLevel,
         direction: DirectionHint,
         msgHi: String,
         msgEn: String,
         angleHi: String?,
         angleEn: String?,
+        compHi: String,
+        compEn: String,
         key: String,
         ready: Boolean,
-        passed: Int,
+        readiness: ReadinessBreakdown,
         subject: SubjectDetection,
         primaryBox: RectF?,
         quality: QualityMetrics,
-        sensor: SensorState
-    ): GuidanceState = GuidanceState(
-        level = level,
-        direction = direction,
-        messageHi = msgHi,
-        messageEn = msgEn,
-        angleTipHi = angleHi,
-        angleTipEn = angleEn,
-        speechKey = key,
-        readyForCapture = ready,
-        checksPassed = passed,
-        totalChecks = 6,
-        detectedItems = subject.items,
-        subjectBoxes = subject.boxes,
-        primaryBox = primaryBox,
-        rollDegrees = sensor.rollDegrees,
-        pitchDegrees = sensor.pitchDegrees,
-        isStable = sensor.isStable,
-        isLowLight = quality.isLowLight,
-        isSharp = quality.isSharp
-    )
+        sensor: SensorState,
+        errorScore: Float,
+        previousKey: String,
+        previousErrorScore: Float
+    ): GuidanceState {
+        val improved = previousKey.isNotEmpty() && previousKey != key &&
+            (errorScore + 0.08f < previousErrorScore || (level == GuidanceLevel.PERFECT && previousKey != "perfect"))
+        val noteHi = if (improved) "बेहतर हुआ!" else null
+        val noteEn = if (improved) "Improved!" else null
+        val finalHi = if (improved && key != "perfect") "बेहतर! अब $msgHi" else msgHi
+        val finalEn = if (improved && key != "perfect") "Nice! Now $msgEn" else msgEn
+
+        return GuidanceState(
+            level = level,
+            direction = direction,
+            messageHi = finalHi,
+            messageEn = finalEn,
+            angleTipHi = angleHi,
+            angleTipEn = angleEn,
+            compositionRuleHi = compHi,
+            compositionRuleEn = compEn,
+            speechKey = key,
+            improvementNoteHi = noteHi,
+            improvementNoteEn = noteEn,
+            readyForCapture = ready,
+            readiness = readiness,
+            lightingType = quality.lightingType,
+            detectedItems = subject.items,
+            subjectBoxes = subject.boxes,
+            primaryBox = primaryBox,
+            rollDegrees = sensor.rollDegrees,
+            pitchDegrees = sensor.pitchDegrees,
+            isStable = sensor.isStable,
+            isLowLight = quality.isLowLight,
+            isSharp = quality.isSharp,
+            errorScore = errorScore
+        )
+    }
 }

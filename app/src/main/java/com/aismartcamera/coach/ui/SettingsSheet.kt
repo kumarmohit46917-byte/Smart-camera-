@@ -29,61 +29,72 @@ fun SettingsSheet(
     onDismiss: () -> Unit,
     onToggleAutoCapture: () -> Unit,
     onToggleVoice: () -> Unit,
+    onSetVoiceSpeed: (Float) -> Unit,
     onToggleGrid: () -> Unit,
     onToggleMirrorFront: () -> Unit,
     onToggleMirrorBack: () -> Unit,
     onSelectLanguage: (VoiceLanguage) -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
             Text(
-                text = if (state.language == VoiceLanguage.HINDI) "AI कैमरा सेटिंग्स" else "AI Camera Settings",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold
+                text = if (state.language == VoiceLanguage.HINDI) "Pro AI कैमरा सेटिंग्स" else "Pro AI Camera Settings",
+                fontSize = 20.sp, fontWeight = FontWeight.Bold
             )
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
 
             SettingToggleRow(
                 title = if (state.language == VoiceLanguage.HINDI) "ऑटो फोटो क्लिक (Auto Capture)" else "Auto Capture",
-                subtitle = if (state.language == VoiceLanguage.HINDI) "सही फ्रेम मिलने पर 2 सेकंड में खुद क्लिक करे" else "Click automatically after 2s when perfect",
+                subtitle = if (state.language == VoiceLanguage.HINDI) "सही फ्रेम पर 2s में खुद क्लिक करे" else "Click after 2s when ready",
                 checked = state.autoCaptureEnabled,
                 onCheckedChange = { onToggleAutoCapture() }
             )
             SettingToggleRow(
-                title = if (state.language == VoiceLanguage.HINDI) "आवाज गाइडेंस (Voice AI)" else "Voice Guidance",
-                subtitle = if (state.language == VoiceLanguage.HINDI) "बोलकर दिशा बताए" else "Speak live framing tips",
+                title = if (state.language == VoiceLanguage.HINDI) "आवाज गाइडेंस (Voice Coach)" else "Voice Guidance",
+                subtitle = if (state.language == VoiceLanguage.HINDI) "बोलकर स्टेप-बाय-स्टेप गाइड करे" else "Speak step-by-step coaching",
                 checked = state.voiceEnabled,
                 onCheckedChange = { onToggleVoice() }
             )
             SettingToggleRow(
-                title = if (state.language == VoiceLanguage.HINDI) "मिरर फोटो — फ्रंट कैमरा" else "Mirror Front Camera Photo",
-                subtitle = if (state.language == VoiceLanguage.HINDI) "OFF = असली सीधी फोटो, ON = मिरर (उल्टी) फोटो" else "OFF = true-to-life, ON = mirrored selfie",
+                title = if (state.language == VoiceLanguage.HINDI) "मिरर फोटो — फ्रंट कैमरा" else "Mirror Front Camera",
+                subtitle = if (state.language == VoiceLanguage.HINDI) "OFF = सीधी असली फोटो, ON = मिरर" else "OFF = true-to-life, ON = mirrored",
                 checked = state.mirrorFrontCamera,
                 onCheckedChange = { onToggleMirrorFront() }
             )
             SettingToggleRow(
-                title = if (state.language == VoiceLanguage.HINDI) "मिरर फोटो — बैक कैमरा" else "Mirror Back Camera Photo",
-                subtitle = if (state.language == VoiceLanguage.HINDI) "OFF = नॉर्मल फोटो, ON = मिरर फोटो" else "OFF = normal photo, ON = flipped horizontally",
+                title = if (state.language == VoiceLanguage.HINDI) "मिरर फोटो — बैक कैमरा" else "Mirror Back Camera",
+                subtitle = if (state.language == VoiceLanguage.HINDI) "OFF = नॉर्मल, ON = मिरर" else "OFF = normal, ON = flipped",
                 checked = state.mirrorBackCamera,
                 onCheckedChange = { onToggleMirrorBack() }
             )
             SettingToggleRow(
                 title = if (state.language == VoiceLanguage.HINDI) "कंपोजिशन ग्रिड" else "Composition Grid",
-                subtitle = if (state.language == VoiceLanguage.HINDI) "Rule of Thirds लाइनें दिखाएं" else "Show rule-of-thirds lines",
+                subtitle = if (state.language == VoiceLanguage.HINDI) "Rule of Thirds लाइनें" else "Rule-of-thirds overlay",
                 checked = state.showGrid,
                 onCheckedChange = { onToggleGrid() }
             )
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = if (state.language == VoiceLanguage.HINDI) "आवाज की गति (Voice Speed)" else "Voice Speed",
+                fontWeight = FontWeight.SemiBold, fontSize = 13.sp
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                listOf(0.85f to "Slow", 1.0f to "Normal", 1.2f to "Fast").forEach { (spd, label) ->
+                    FilterChip(
+                        selected = kotlin.math.abs(state.voiceSpeed - spd) < 0.05f,
+                        onClick = { onSetVoiceSpeed(spd) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
             Text(
                 text = if (state.language == VoiceLanguage.HINDI) "भाषा (Language)" else "Language",
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold, fontSize = 13.sp
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
                 VoiceLanguage.entries.forEach { lang ->
                     FilterChip(
                         selected = state.language == lang,
@@ -93,13 +104,12 @@ fun SettingsSheet(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             Text(
-                text = "Privacy: 100% on-device AI. No INTERNET permission, no uploads.",
-                fontSize = 12.sp,
-                color = Color.LightGray
+                text = "Privacy: 100% on-device AI. No INTERNET permission, no server uploads.",
+                fontSize = 11.sp, color = Color.LightGray
             )
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(20.dp))
         }
     }
 }
@@ -112,15 +122,13 @@ private fun SettingToggleRow(
     onCheckedChange: () -> Unit
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 7.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.Medium)
-            Text(subtitle, fontSize = 12.sp, color = Color.LightGray)
+            Text(title, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+            Text(subtitle, fontSize = 11.sp, color = Color.LightGray)
         }
         Switch(checked = checked, onCheckedChange = { onCheckedChange() })
     }

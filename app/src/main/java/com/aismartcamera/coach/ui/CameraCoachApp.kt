@@ -40,7 +40,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FlashAuto
+import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -71,6 +75,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aismartcamera.coach.ai.MultiModalAnalyzer
+import com.aismartcamera.coach.data.FlashSetting
 import com.aismartcamera.coach.data.GuidanceLevel
 import com.aismartcamera.coach.data.PhotoMode
 import com.aismartcamera.coach.data.VoiceLanguage
@@ -132,6 +137,7 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
         PhotoPreviewScreen(
             photoUri = capturedUri,
             photoFile = vm.getLastCapturedFile(),
+            report = state.postCaptureReport,
             savedToGallery = state.savedToGallery,
             previewVersion = previewVersion,
             language = state.language,
@@ -157,6 +163,14 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .build()
     }
+    LaunchedEffect(state.flashSetting) {
+        imageCapture.flashMode = when (state.flashSetting) {
+            FlashSetting.OFF -> ImageCapture.FLASH_MODE_OFF
+            FlashSetting.AUTO -> ImageCapture.FLASH_MODE_AUTO
+            FlashSetting.ON -> ImageCapture.FLASH_MODE_ON
+        }
+    }
+
     val analyzer = remember {
         MultiModalAnalyzer(
             modeProvider = { vm.uiState.value.mode },
@@ -197,9 +211,7 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
     }
 
     val previewView = remember {
-        PreviewView(context).apply {
-            scaleType = PreviewView.ScaleType.FIT_CENTER
-        }
+        PreviewView(context).apply { scaleType = PreviewView.ScaleType.FIT_CENTER }
     }
 
     LaunchedEffect(state.isFrontCamera) {
@@ -212,16 +224,8 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
                 return@addListener
             }
 
-            val selector = if (state.isFrontCamera) {
-                CameraSelector.DEFAULT_FRONT_CAMERA
-            } else {
-                CameraSelector.DEFAULT_BACK_CAMERA
-            }
-
-            val preview = Preview.Builder().build().also {
-                it.setSurfaceProvider(previewView.surfaceProvider)
-            }
-
+            val selector = if (state.isFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+            val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
             val imageAnalysis = ImageAnalysis.Builder()
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .build()
@@ -229,28 +233,16 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
 
             try {
                 cameraProvider.unbindAll()
-                val camera = cameraProvider.bindToLifecycle(
-                    lifecycleOwner,
-                    selector,
-                    preview,
-                    imageCapture,
-                    imageAnalysis
-                )
+                val camera = cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, imageCapture, imageAnalysis)
+                vm.setHasFlashUnit(camera.cameraInfo.hasFlashUnit())
 
-                // Smart Multi-Object Tap-to-Select + Autofocus
                 previewView.setOnTouchListener { view, event ->
                     if (event.action == MotionEvent.ACTION_UP && view.width > 0 && view.height > 0) {
                         val normX = (event.x / view.width).coerceIn(0f, 1f)
                         val normY = (event.y / view.height).coerceIn(0f, 1f)
-
                         val focusNorm = vm.onPreviewTapped(normX, normY) ?: (normX to normY)
-                        val fx = focusNorm.first * view.width
-                        val fy = focusNorm.second * view.height
-
-                        val point = previewView.meteringPointFactory.createPoint(fx, fy)
-                        val action = FocusMeteringAction.Builder(point)
-                            .setAutoCancelDuration(3, TimeUnit.SECONDS)
-                            .build()
+                        val point = previewView.meteringPointFactory.createPoint(focusNorm.first * view.width, focusNorm.second * view.height)
+                        val action = FocusMeteringAction.Builder(point).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
                         vm.setFocusState(false)
                         camera.cameraControl.startFocusAndMetering(action).addListener({
                             vm.setFocusState(true)
@@ -287,7 +279,7 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Row(
@@ -295,14 +287,22 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.6f)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // Readiness Score Badge (tap to expand full live checklist)
+                    val rd = state.guidance.readiness
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .border(1.dp, badgeColor, RoundedCornerShape(50))
+                            .clickable { vm.toggleReadinessPanel() }
+                    ) {
                         Text(
-                            text = if (state.language == VoiceLanguage.HINDI) state.mode.labelHi else state.mode.labelEn,
+                            text = "${rd.passedCount}/${rd.totalCount} • ${if (state.language == VoiceLanguage.HINDI) state.mode.labelHi else state.mode.labelEn}",
                             color = Color.White,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
 
@@ -313,42 +313,38 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
                             modifier = Modifier.clickable { vm.clearObjectSelection() }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Text(
-                                    text = if (state.language == VoiceLanguage.HINDI) {
-                                        "${state.selectedObjectIds.size} चुना • हटाएं"
-                                    } else {
-                                        "${state.selectedObjectIds.size} selected"
-                                    },
-                                    color = Color.Black,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = Color.Black, modifier = Modifier.size(14.dp))
+                                Text(text = "${state.selectedObjectIds.size}", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = Color.Black, modifier = Modifier.size(13.dp))
                             }
                         }
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    IconButton(onClick = { vm.toggleAutoCapture() }) {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = "Auto Capture",
-                            tint = if (state.autoCaptureEnabled) CoachGreen else Color.Gray
-                        )
+                Row(horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (state.hasFlashUnit) {
+                        IconButton(onClick = { vm.cycleFlash() }, modifier = Modifier.size(38.dp)) {
+                            val fi = when (state.flashSetting) {
+                                FlashSetting.OFF -> Icons.Default.FlashOff
+                                FlashSetting.AUTO -> Icons.Default.FlashAuto
+                                FlashSetting.ON -> Icons.Default.FlashOn
+                            }
+                            Icon(fi, contentDescription = "Flash", tint = if (state.flashSetting == FlashSetting.OFF) Color.Gray else CoachYellow)
+                        }
                     }
-                    IconButton(onClick = { vm.toggleVoice() }) {
-                        Icon(
-                            imageVector = if (state.voiceEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
-                            contentDescription = "Voice Toggle",
-                            tint = if (state.voiceEnabled) Color.White else Color.Gray
-                        )
+                    IconButton(onClick = { vm.replayLastInstruction() }, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Default.Replay, contentDescription = "Replay Voice", tint = Color.White)
                     }
-                    IconButton(onClick = { showSettings = true }) {
+                    IconButton(onClick = { vm.toggleAutoCapture() }, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = "Auto Capture", tint = if (state.autoCaptureEnabled) CoachGreen else Color.Gray)
+                    }
+                    IconButton(onClick = { vm.toggleVoice() }, modifier = Modifier.size(38.dp)) {
+                        Icon(if (state.voiceEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff, contentDescription = "Voice Toggle", tint = if (state.voiceEnabled) Color.White else Color.Gray)
+                    }
+                    IconButton(onClick = { showSettings = true }, modifier = Modifier.size(38.dp)) {
                         Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White)
                     }
                 }
@@ -356,10 +352,10 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
 
             Spacer(Modifier.height(6.dp))
 
-            // Primary AI Guidance Pill
+            // Primary Step-by-Step AI Coaching Pill
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = Color.Black.copy(alpha = 0.72f),
+                color = Color.Black.copy(alpha = 0.74f),
                 modifier = Modifier.border(1.5.dp, badgeColor, RoundedCornerShape(20.dp))
             ) {
                 Row(
@@ -371,30 +367,41 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
                     Text(
                         text = state.guidance.messageFor(state.language),
                         color = Color.White,
-                        fontSize = 14.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }
             }
 
-            // Camera Angle Coach Pill
             state.guidance.angleTipFor(state.language)?.let { tip ->
-                Spacer(Modifier.height(5.dp))
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color.Black.copy(alpha = 0.55f)
-                ) {
+                Spacer(Modifier.height(4.dp))
+                Surface(shape = RoundedCornerShape(14.dp), color = Color.Black.copy(alpha = 0.56f)) {
                     Text(
                         text = tip,
                         color = Color(0xFFE2E8F0),
                         fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                     )
+                }
+            }
+
+            // Expandable Live Photo Readiness Breakdown
+            if (state.showReadinessSheet) {
+                Spacer(Modifier.height(6.dp))
+                val r = state.guidance.readiness
+                val lightLabel = if (state.language == VoiceLanguage.HINDI) state.guidance.lightingType.labelHi else state.guidance.lightingType.labelEn
+                val compLabel = if (state.language == VoiceLanguage.HINDI) state.guidance.compositionRuleHi else state.guidance.compositionRuleEn
+                Surface(shape = RoundedCornerShape(14.dp), color = Color.Black.copy(alpha = 0.80f)) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(text = "Composition: $compLabel ${if (r.framingOk) "✅" else "⚠️"}", color = Color.White, fontSize = 11.sp)
+                        Text(text = "Lighting: $lightLabel ${if (r.lightingOk) "✅" else "⚠️"}", color = Color.White, fontSize = 11.sp)
+                        Text(text = "Focus: ${if (r.focusOk) "Locked ✅" else "Focusing ⚠️"}   Sharpness: ${if (r.sharpnessOk) "Good ✅" else "Soft ⚠️"}", color = Color.White, fontSize = 11.sp)
+                        Text(text = "Stability: ${if (r.stabilityOk) "Steady ✅" else "Shaky ⚠️"}   Horizon: ${if (r.levelOk) "Level ✅" else "Tilted ⚠️"}", color = Color.White, fontSize = 11.sp)
+                    }
                 }
             }
         }
 
-        // Bottom Mode Selector & Shutter Bar
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -418,7 +425,7 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
                             .clip(RoundedCornerShape(50))
                             .background(if (selected) Color.White else Color.White.copy(alpha = 0.14f))
                             .clickable { vm.selectMode(mode) }
-                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                            .padding(horizontal = 13.dp, vertical = 7.dp)
                     ) {
                         Text(
                             text = if (state.language == VoiceLanguage.HINDI) mode.labelHi else mode.labelEn,
@@ -438,10 +445,7 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
-                    onClick = {
-                        val intent = Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
-                        context.startActivity(intent)
-                    },
+                    onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)) },
                     modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.15f))
                 ) {
                     Icon(Icons.Default.PhotoLibrary, contentDescription = "Gallery", tint = Color.White)
@@ -474,6 +478,7 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
             onDismiss = { showSettings = false },
             onToggleAutoCapture = { vm.toggleAutoCapture() },
             onToggleVoice = { vm.toggleVoice() },
+            onSetVoiceSpeed = { vm.setVoiceSpeed(it) },
             onToggleGrid = { vm.toggleGrid() },
             onToggleMirrorFront = { vm.toggleMirrorFront() },
             onToggleMirrorBack = { vm.toggleMirrorBack() },
@@ -484,22 +489,13 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
 
 @Composable
 private fun PermissionDeniedScreen(onRequestAgain: () -> Unit) {
-    Box(
-        modifier = Modifier.fillMaxSize().background(Color(0xFF0A0A0C)).padding(24.dp),
-        contentAlignment = Alignment.Center
-    ) {
+    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0A0A0C)).padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = "Camera Permission जरूरी है",
-                color = Color.White,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Text(text = "Camera Permission जरूरी है", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "AI Smart Camera Coach को लाइव फ्रेमिंग और फोटो क्लिक करने के लिए कैमरा एक्सेस चाहिए। आपकी फोटो सिर्फ आपके फोन में ही रहती है।",
-                color = Color.LightGray,
-                textAlign = TextAlign.Center
+                text = "AI Smart Camera Coach को लाइव विश्लेषण और फोटो क्लिक करने के लिए कैमरा एक्सेस चाहिए। आपकी फोटो सिर्फ आपके फोन में ही रहती है।",
+                color = Color.LightGray, textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(20.dp))
             Button(onClick = onRequestAgain) { Text("Permission दें") }

@@ -22,6 +22,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -29,18 +30,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.aismartcamera.coach.data.PostCaptureReport
 import com.aismartcamera.coach.data.VoiceLanguage
 import com.aismartcamera.coach.ui.theme.CoachGreen
+import com.aismartcamera.coach.ui.theme.CoachYellow
 import java.io.File
 
 @Composable
 fun PhotoPreviewScreen(
     photoUri: Uri,
     photoFile: File?,
+    report: PostCaptureReport?,
     savedToGallery: Boolean,
     previewVersion: Int,
     language: VoiceLanguage,
@@ -50,11 +56,7 @@ fun PhotoPreviewScreen(
 ) {
     val context = LocalContext.current
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-    ) {
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         AsyncImage(
             model = ImageRequest.Builder(context)
                 .data(photoUri)
@@ -66,7 +68,27 @@ fun PhotoPreviewScreen(
             contentScale = ContentScale.Fit
         )
 
-        // Quick Flip / Mirror button at top right
+        // Real Post-Capture Quality Verdict Badge
+        report?.let {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = (if (it.looksGood) CoachGreen else CoachYellow).copy(alpha = 0.90f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = 14.dp, top = 14.dp, end = 120.dp)
+            ) {
+                Text(
+                    text = it.summaryFor(language),
+                    color = Color.Black,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                )
+            }
+        }
+
+        // Quick Flip / Mirror button
         OutlinedButton(
             onClick = onFlipNow,
             shape = RoundedCornerShape(14.dp),
@@ -76,10 +98,7 @@ fun PhotoPreviewScreen(
                 .padding(14.dp)
         ) {
             Icon(Icons.Default.Flip, contentDescription = "Mirror Photo", tint = Color.White)
-            Text(
-                text = if (language == VoiceLanguage.HINDI) " मिरर" else " Mirror",
-                color = Color.White
-            )
+            Text(text = if (language == VoiceLanguage.HINDI) " मिरर" else " Mirror", color = Color.White)
         }
 
         Row(
@@ -92,11 +111,7 @@ fun PhotoPreviewScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedButton(
-                onClick = onRetake,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp)
-            ) {
+            OutlinedButton(onClick = onRetake, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
                 Icon(Icons.Default.Refresh, contentDescription = null)
                 Text(if (language == VoiceLanguage.HINDI) " फिर से" else " Retake")
             }
@@ -108,10 +123,7 @@ fun PhotoPreviewScreen(
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = CoachGreen)
             ) {
-                Icon(
-                    imageVector = if (savedToGallery) Icons.Default.Check else Icons.Default.SaveAlt,
-                    contentDescription = null
-                )
+                Icon(if (savedToGallery) Icons.Default.Check else Icons.Default.SaveAlt, contentDescription = null)
                 Text(
                     if (savedToGallery) {
                         if (language == VoiceLanguage.HINDI) " सेव हो गई" else " Saved"
@@ -124,11 +136,7 @@ fun PhotoPreviewScreen(
             OutlinedButton(
                 onClick = {
                     val file = photoFile ?: return@OutlinedButton
-                    val shareUri = FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        file
-                    )
+                    val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "image/jpeg"
                         putExtra(Intent.EXTRA_STREAM, shareUri)

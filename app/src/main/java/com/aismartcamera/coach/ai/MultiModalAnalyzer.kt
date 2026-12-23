@@ -57,8 +57,7 @@ class MultiModalAnalyzer(
             imageProxy.close()
             return
         }
-        val mediaImage = imageProxy.image
-        if (mediaImage == null) {
+        val mediaImage = imageProxy.image ?: run {
             imageProxy.close()
             return
         }
@@ -77,10 +76,9 @@ class MultiModalAnalyzer(
             val nt = (top / rotatedHeight).coerceIn(0f, 1f)
             val nb = (bottom / rotatedHeight).coerceIn(0f, 1f)
             if (isFront) {
-                val mirroredL = 1f - nr
-                val mirroredR = 1f - nl
-                nl = mirroredL
-                nr = mirroredR
+                val ml = 1f - nr
+                val mr = 1f - nl
+                nl = ml; nr = mr
             }
             return RectF(nl, nt, nr, nb)
         }
@@ -88,7 +86,7 @@ class MultiModalAnalyzer(
         val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
 
         when (mode) {
-            PhotoMode.SINGLE_PERSON, PhotoMode.GROUP -> {
+            PhotoMode.SINGLE_PERSON, PhotoMode.SELFIE, PhotoMode.GROUP -> {
                 faceDetector.process(inputImage)
                     .addOnSuccessListener { faces ->
                         val items = faces.map { f ->
@@ -100,17 +98,10 @@ class MultiModalAnalyzer(
                         }
                         val boxes = items.map { it.box }
                         val unionBox = if (boxes.isNotEmpty()) {
-                            RectF(
-                                boxes.minOf { it.left },
-                                boxes.minOf { it.top },
-                                boxes.maxOf { it.right },
-                                boxes.maxOf { it.bottom }
-                            )
+                            RectF(boxes.minOf { it.left }, boxes.minOf { it.top }, boxes.maxOf { it.right }, boxes.maxOf { it.bottom })
                         } else null
                         val eyesOk = faces.all { f ->
-                            val l = f.leftEyeOpenProbability ?: 1f
-                            val r = f.rightEyeOpenProbability ?: 1f
-                            l > 0.35f && r > 0.35f
+                            (f.leftEyeOpenProbability ?: 1f) > 0.35f && (f.rightEyeOpenProbability ?: 1f) > 0.35f
                         }
                         onResult(
                             SubjectDetection(
@@ -129,28 +120,20 @@ class MultiModalAnalyzer(
             PhotoMode.FULL_BODY -> {
                 poseDetector.process(inputImage)
                     .addOnSuccessListener { pose ->
-                        val all = pose.allPoseLandmarks
-                        if (all.isEmpty()) {
-                            onResult(SubjectDetection(), quality)
-                            return@addOnSuccessListener
-                        }
-                        val visible = all.filter { it.inFrameLikelihood > 0.55f }
+                        val visible = pose.allPoseLandmarks.filter { it.inFrameLikelihood > 0.55f }
                         if (visible.size < 6) {
                             onResult(SubjectDetection(), quality)
                             return@addOnSuccessListener
                         }
-                        val rawLeft = visible.minOf { it.position.x }
-                        val rawRight = visible.maxOf { it.position.x }
-                        val rawTop = visible.minOf { it.position.y }
-                        val rawBottom = visible.maxOf { it.position.y }
-                        val box = normalizeBox(rawLeft, rawTop, rawRight, rawBottom)
-
+                        val box = normalizeBox(
+                            visible.minOf { it.position.x },
+                            visible.minOf { it.position.y },
+                            visible.maxOf { it.position.x },
+                            visible.maxOf { it.position.y }
+                        )
                         val nose = pose.getPoseLandmark(PoseLandmark.NOSE)
-                        val leftAnkle = pose.getPoseLandmark(PoseLandmark.LEFT_ANKLE)
-                        val rightAnkle = pose.getPoseLandmark(PoseLandmark.RIGHT_ANKLE)
-                        val hasAnkles = (leftAnkle?.inFrameLikelihood ?: 0f) > 0.5f ||
-                            (rightAnkle?.inFrameLikelihood ?: 0f) > 0.5f
-
+                        val hasAnkles = (pose.getPoseLandmark(PoseLandmark.LEFT_ANKLE)?.inFrameLikelihood ?: 0f) > 0.5f ||
+                            (pose.getPoseLandmark(PoseLandmark.RIGHT_ANKLE)?.inFrameLikelihood ?: 0f) > 0.5f
                         val headClipped = nose == null || nose.inFrameLikelihood < 0.5f || box.top < 0.04f
                         val feetClipped = !hasAnkles || box.bottom > 0.96f
 
@@ -170,7 +153,7 @@ class MultiModalAnalyzer(
                     .addOnCompleteListener { imageProxy.close() }
             }
 
-            PhotoMode.OBJECT -> {
+            PhotoMode.OBJECT, PhotoMode.PRODUCT, PhotoMode.FOOD, PhotoMode.PET, PhotoMode.MACRO -> {
                 objectDetector.process(inputImage)
                     .addOnSuccessListener { objects ->
                         val items = objects.map { o ->
@@ -181,12 +164,11 @@ class MultiModalAnalyzer(
                             )
                         }
                         val boxes = items.map { it.box }
-                        val primary = boxes.maxByOrNull { it.width() * it.height() }
                         onResult(
                             SubjectDetection(
                                 items = items,
                                 boxes = boxes,
-                                primaryBox = primary
+                                primaryBox = boxes.maxByOrNull { it.width() * it.height() }
                             ),
                             quality
                         )
@@ -194,7 +176,7 @@ class MultiModalAnalyzer(
                     .addOnCompleteListener { imageProxy.close() }
             }
 
-            PhotoMode.LANDSCAPE, PhotoMode.DOCUMENT -> {
+            PhotoMode.NATURE, PhotoMode.LANDSCAPE, PhotoMode.ARCHITECTURE, PhotoMode.NIGHT, PhotoMode.DOCUMENT -> {
                 onResult(SubjectDetection(), quality)
                 imageProxy.close()
             }
