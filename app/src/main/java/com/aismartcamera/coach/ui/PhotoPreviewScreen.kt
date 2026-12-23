@@ -1,0 +1,122 @@
+package com.aismartcamera.coach.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
+import com.aismartcamera.coach.data.VoiceLanguage
+import com.aismartcamera.coach.ui.theme.CoachGreen
+import java.io.File
+
+@Composable
+fun PhotoPreviewScreen(
+    photoUri: Uri,
+    photoFile: File?,
+    savedToGallery: Boolean,
+    language: VoiceLanguage,
+    onRetake: () -> Unit,
+    onSave: () -> Unit
+) {
+    val context = LocalContext.current
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        AsyncImage(
+            model = photoUri,
+            contentDescription = "Captured Photo",
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Fit
+        )
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.72f))
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = onRetake,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null)
+                Text(if (language == VoiceLanguage.HINDI) " फिर से" else " Retake")
+            }
+
+            Button(
+                onClick = onSave,
+                enabled = !savedToGallery,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = CoachGreen)
+            ) {
+                Icon(
+                    imageVector = if (savedToGallery) Icons.Default.Check else Icons.Default.SaveAlt,
+                    contentDescription = null
+                )
+                Text(
+                    if (savedToGallery) {
+                        if (language == VoiceLanguage.HINDI) " सेव हो गई" else " Saved"
+                    } else {
+                        if (language == VoiceLanguage.HINDI) " सेव करें" else " Save"
+                    }
+                )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    val file = photoFile ?: return@OutlinedButton
+                    val shareUri = FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        file
+                    )
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "image/jpeg"
+                        putExtra(Intent.EXTRA_STREAM, shareUri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(intent, "Share Photo"))
+                },
+                modifier = Modifier.weight(0.9f),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Default.Share, contentDescription = null)
+                Text(if (language == VoiceLanguage.HINDI) " शेयर" else " Share")
+            }
+        }
+    }
+}
