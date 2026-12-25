@@ -3,6 +3,7 @@ package com.aismartcamera.coach.vm
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aismartcamera.coach.ai.GuidanceEngine
@@ -11,6 +12,7 @@ import com.aismartcamera.coach.data.CameraUiState
 import com.aismartcamera.coach.data.FlashSetting
 import com.aismartcamera.coach.data.PhotoMode
 import com.aismartcamera.coach.data.QualityMetrics
+import com.aismartcamera.coach.data.SceneSuggestion
 import com.aismartcamera.coach.data.SubjectDetection
 import com.aismartcamera.coach.data.VoiceLanguage
 import com.aismartcamera.coach.sensors.StabilitySensor
@@ -34,6 +36,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _uiState = MutableStateFlow(
         CameraUiState(
+            autoSceneEnabled = prefs.getBoolean("auto_scene", true),
+            autoSwitchMode = prefs.getBoolean("auto_switch_mode", false),
             mirrorFrontCamera = prefs.getBoolean("mirror_front", false),
             mirrorBackCamera = prefs.getBoolean("mirror_back", false),
             voiceSpeed = prefs.getFloat("voice_speed", 1.0f)
@@ -53,6 +57,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var lastSpeechKey: String = ""
     private var lastErrorScore: Float = 1f
 
+    // Scene suggestion debounce state
+    private var candidateSceneMode: PhotoMode? = null
+    private var candidateSceneStreak: Int = 0
+    private val dismissedSceneUntilMs = mutableMapOf<PhotoMode, Long>()
+
     fun registerCaptureCallback(callback: () -> Unit) {
         triggerCaptureCallback = callback
     }
@@ -67,7 +76,95 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cancelCountdown()
         lastSpeechKey = ""
         lastErrorScore = 1f
-        _uiState.update { it.copy(mode = mode, selectedObjectIds = emptySet()) }
+        candidateSceneMode = null
+        candidateSceneStreak = 0
+        _uiState.update { it.copy(mode = mode, selectedObjectIds = emptySet(), suggestedScene = null, ignoreDistraction = false) }
+    }
+
+    fun toggleAutoScene() {
+        _uiState.update {
+            val next = !it.autoSceneEnabled
+            prefs.edit().putBoolean("auto_scene", next).apply()
+            if (!next) {
+                candidateSceneMode = null
+                candidateSceneStreak = 0
+            }
+            it.copy(
+                autoSceneEnabled = next,
+                suggestedScene = if (next) it.suggestedScene else null
+            )
+        }
+    }
+
+    fun toggleAutoSwitchMode() {
+        _uiState.update {
+            val next = !it.autoSwitchMode
+            prefs.edit().putBoolean("auto_switch_mode", next).apply()
+            it.copy(autoSwitchMode = next)
+        }
+    }
+
+    fun onSceneSuggestion(suggestion: SceneSuggestion?) {
+        val state = _uiState.value
+        if (!state.autoSceneEnabled || state.capturedPhotoUri != null || state.isCapturing || state.isProcessingPhoto) {
+            return
+        }
+
+        if (suggestion == null || suggestion.mode == state.mode) {
+            candidateSceneMode = null
+            candidateSceneStreak = 0
+            if (state.suggestedScene != null) {
+                _uiState.update { it.copy(suggestedScene = null) }
+            }
+            return
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        val suppressedUntil = dismissedSceneUntilMs[suggestion.mode] ?: 0L
+        if (now < suppressedUntil) return
+
+        if (suggestion.mode == candidateSceneMode) {
+            candidateSceneStreak += 1
+        } else {
+            candidateSceneMode = suggestion.mode
+            candidateSceneStreak = 1
+        }
+
+        // Wait for 3 consecutive matching classifications (~2.7s) to avoid flickering
+        if (candidateSceneStreak < 3) return
+
+        if (state.autoSwitchMode) {
+            selectMode(suggestion.mode)
+            val msg = if (state.language == VoiceLanguage.HINDI) {
+                "ऑटो: ${suggestion.mode.labelHi} मोड"
+            } else {
+                "Auto: ${suggestion.mode.labelEn} mode"
+            }
+            _uiState.update { it.copy(statusToast = msg) }
+            voiceCoach.speakImmediate(msg, state.language, state.voiceEnabled, state.voiceSpeed)
+        } else {
+            _uiState.update { it.copy(suggestedScene = suggestion) }
+        }
+    }
+
+    fun applySuggestedScene() {
+        val state = _uiState.value
+        val suggested = state.suggestedScene ?: return
+        selectMode(suggested.mode)
+        val msg = if (state.language == VoiceLanguage.HINDI) {
+            "${suggested.mode.labelHi} मोड चालू किया"
+        } else {
+            "Switched to ${suggested.mode.labelEn} mode"
+        }
+        voiceCoach.speakImmediate(msg, state.language, state.voiceEnabled, state.voiceSpeed)
+    }
+
+    fun dismissSuggestedScene() {
+        val suggested = _uiState.value.suggestedScene ?: return
+        dismissedSceneUntilMs[suggested.mode] = SystemClock.elapsedRealtime() + 15_000L
+        candidateSceneMode = null
+        candidateSceneStreak = 0
+        _uiState.update { it.copy(suggestedScene = null) }
     }
 
     fun toggleAutoCapture() {
@@ -130,12 +227,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleCameraFacing() {
         cancelCountdown()
+        candidateSceneMode = null
+        candidateSceneStreak = 0
         _uiState.update {
             val nextFront = !it.isFrontCamera
             val nextMode = if (nextFront && it.mode == PhotoMode.SINGLE_PERSON) PhotoMode.SELFIE
                 else if (!nextFront && it.mode == PhotoMode.SELFIE) PhotoMode.SINGLE_PERSON
                 else it.mode
-            it.copy(isFrontCamera = nextFront, mode = nextMode, selectedObjectIds = emptySet())
+            it.copy(
+                isFrontCamera = nextFront,
+                mode = nextMode,
+                selectedObjectIds = emptySet(),
+                suggestedScene = null,
+                ignoreDistraction = false
+            )
         }
     }
 
@@ -181,6 +286,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cancelCountdown()
     }
 
+    fun setIgnoreDistraction(ignore: Boolean) {
+        _uiState.update { it.copy(ignoreDistraction = ignore) }
+    }
+
     fun onAnalysisResult(subject: SubjectDetection, quality: QualityMetrics) {
         val state = _uiState.value
         if (state.capturedPhotoUri != null || state.isCapturing || state.isProcessingPhoto) return
@@ -193,7 +302,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             isFocused = state.isFocused,
             selectedObjectIds = state.selectedObjectIds,
             previousKey = lastSpeechKey,
-            previousErrorScore = lastErrorScore
+            previousErrorScore = lastErrorScore,
+            ignoreDistraction = state.ignoreDistraction
         )
         lastSpeechKey = guidance.speechKey
         lastErrorScore = guidance.errorScore
@@ -215,17 +325,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun isLiveSensorStillValid(): Boolean {
+        val mode = _uiState.value.mode
+        val s = stabilitySensor.currentState
+        if (!s.isStable) return false
+        return when (mode) {
+            PhotoMode.DOCUMENT -> s.isFlatForDocument
+            PhotoMode.NATURE, PhotoMode.LANDSCAPE, PhotoMode.ARCHITECTURE -> s.isHorizonLevel
+            else -> s.isLevel
+        }
+    }
+
     private fun startAutoCaptureCountdown() {
         if (countdownJob?.isActive == true) return
         countdownJob = viewModelScope.launch {
             _uiState.update { it.copy(countdownSeconds = 2) }
             delay(1000)
-            if (!_uiState.value.guidance.readyForCapture || !_uiState.value.autoCaptureEnabled) {
+            if (!_uiState.value.guidance.readyForCapture || !_uiState.value.autoCaptureEnabled || !isLiveSensorStillValid()) {
                 cancelCountdown(); return@launch
             }
             _uiState.update { it.copy(countdownSeconds = 1) }
             delay(1000)
-            if (!_uiState.value.guidance.readyForCapture || !_uiState.value.autoCaptureEnabled) {
+            if (!_uiState.value.guidance.readyForCapture || !_uiState.value.autoCaptureEnabled || !isLiveSensorStillValid()) {
                 cancelCountdown(); return@launch
             }
             _uiState.update { it.copy(countdownSeconds = null, isCapturing = true) }
@@ -325,7 +446,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 savedToGallery = false,
                 countdownSeconds = null,
                 isCapturing = false,
-                isProcessingPhoto = false
+                isProcessingPhoto = false,
+                ignoreDistraction = false
             )
         }
     }

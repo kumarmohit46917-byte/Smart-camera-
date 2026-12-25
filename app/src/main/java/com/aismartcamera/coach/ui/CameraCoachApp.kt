@@ -175,9 +175,15 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
         MultiModalAnalyzer(
             modeProvider = { vm.uiState.value.mode },
             isFrontCameraProvider = { vm.uiState.value.isFrontCamera },
+            autoSceneEnabledProvider = { vm.uiState.value.autoSceneEnabled },
             onResult = { subject, quality ->
                 ContextCompat.getMainExecutor(context).execute {
                     vm.onAnalysisResult(subject, quality)
+                }
+            },
+            onSceneSuggestion = { suggestion ->
+                ContextCompat.getMainExecutor(context).execute {
+                    vm.onSceneSuggestion(suggestion)
                 }
             }
         )
@@ -271,6 +277,7 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
             mode = state.mode,
             showGrid = state.showGrid,
             selectedObjectIds = state.selectedObjectIds,
+            ignoreDistraction = state.ignoreDistraction,
             countdownSeconds = state.countdownSeconds
         )
 
@@ -373,6 +380,31 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
                 }
             }
 
+            // One-tap override when user intentionally wants to pose with a prop/background object
+            val isDistractionWarning = state.guidance.speechKey.startsWith("dist_") || state.guidance.speechKey == "bg_busy"
+            if (isDistractionWarning && !state.ignoreDistraction) {
+                Spacer(Modifier.height(5.dp))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.White.copy(alpha = 0.22f),
+                    modifier = Modifier
+                        .border(1.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(50))
+                        .clickable { vm.setIgnoreDistraction(true) }
+                ) {
+                    Text(
+                        text = if (state.language == VoiceLanguage.HINDI) {
+                            "जानबूझकर रखा है — ऐसे ही लें"
+                        } else {
+                            "Keep it — shoot anyway"
+                        },
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
             state.guidance.angleTipFor(state.language)?.let { tip ->
                 Spacer(Modifier.height(4.dp))
                 Surface(shape = RoundedCornerShape(14.dp), color = Color.Black.copy(alpha = 0.56f)) {
@@ -382,6 +414,51 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
                         fontSize = 11.sp,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                     )
+                }
+            }
+
+            // Tappable Auto Scene Suggestion Chip (shown when Auto Scene is ON and Auto-Switch is OFF)
+            val suggested = state.suggestedScene
+            if (state.autoSceneEnabled && !state.autoSwitchMode && suggested != null && suggested.mode != state.mode) {
+                Spacer(Modifier.height(5.dp))
+                val modeName = if (state.language == VoiceLanguage.HINDI) suggested.mode.labelHi else suggested.mode.labelEn
+                val pct = (suggested.confidence * 100).toInt().coerceIn(0, 100)
+                val chipText = if (state.language == VoiceLanguage.HINDI) {
+                    "$modeName मोड? ($pct%) • बदलें"
+                } else {
+                    "$modeName mode? ($pct%) • Switch"
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = CoachAccent.copy(alpha = 0.92f),
+                    modifier = Modifier.clickable { vm.applySuggestedScene() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.AutoAwesome,
+                            contentDescription = "Auto Scene",
+                            tint = Color.Black,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = chipText,
+                            color = Color.Black,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Dismiss",
+                            tint = Color.Black,
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clickable { vm.dismissSuggestedScene() }
+                        )
+                    }
                 }
             }
 
@@ -477,6 +554,8 @@ fun CameraCoachApp(vm: CameraViewModel = viewModel()) {
             state = state,
             onDismiss = { showSettings = false },
             onToggleAutoCapture = { vm.toggleAutoCapture() },
+            onToggleAutoScene = { vm.toggleAutoScene() },
+            onToggleAutoSwitchMode = { vm.toggleAutoSwitchMode() },
             onToggleVoice = { vm.toggleVoice() },
             onSetVoiceSpeed = { vm.setVoiceSpeed(it) },
             onToggleGrid = { vm.toggleGrid() },

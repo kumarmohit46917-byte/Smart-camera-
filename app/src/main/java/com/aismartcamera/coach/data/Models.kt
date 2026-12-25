@@ -20,6 +20,12 @@ enum class PhotoMode(val labelHi: String, val labelEn: String) {
     DOCUMENT("डॉक्यूमेंट", "Document")
 }
 
+data class SceneSuggestion(
+    val mode: PhotoMode,
+    val label: String,
+    val confidence: Float
+)
+
 enum class VoiceLanguage(val label: String) {
     HINDI("हिंदी"),
     ENGLISH("English")
@@ -43,6 +49,14 @@ enum class LightingType(val labelHi: String, val labelEn: String) {
 
 enum class FlashSetting { OFF, AUTO, ON }
 
+enum class DistractionType {
+    NONE,
+    BEHIND_HEAD,      // clutter/pole/object right behind or above head
+    EDGE_INTRUSION,   // half-cut distracting object poking in from side edge
+    FOREGROUND_BLOCK, // messy object sitting low in front of person
+    BUSY_BACKGROUND   // heavily cluttered outer background
+}
+
 data class DetectedItem(
     val id: Int? = null,
     val box: RectF
@@ -56,8 +70,13 @@ data class QualityMetrics(
     val rightLuminance: Float = 128f,
     val clippedHighlightFraction: Float = 0f,
     val sharpnessVariance: Float = 100f,
-    val backgroundClutterScore: Float = 0f,   // 0..1 edge-density estimate
-    val documentEdgeScore: Float = 0f,        // 0..1 margin gradient proxy
+    val backgroundClutterScore: Float = 0f,    // 0..1 edge-density estimate
+    val headBackgroundClutter: Float = 0f,     // 0..1 upper-center band behind/above head
+    val sideEdgeIntrusion: Boolean = false,    // strong edge cluster on extreme left/right border
+    val documentEdgeScore: Float = 0f,         // 0..1 inner-margin gradient score
+    val documentSkewDegrees: Float = 0f,       // estimated rotation of dominant lines (-45..45°)
+    val documentEdgesClipped: Boolean = false, // bright/busy page runs off extreme border
+    val documentShadowScore: Float = 0f,       // 0..1 quadrant shadow/glare imbalance
     val lightingType: LightingType = LightingType.SOFT_EVEN,
     val isLowLight: Boolean = false,
     val isOverExposed: Boolean = false,
@@ -75,16 +94,23 @@ data class SubjectDetection(
     val bodyClippedBottom: Boolean = false,
     val fullBodyVisible: Boolean = false,
     val faceCount: Int = 0,
-    val poseConfidenceOk: Boolean = false
+    val poseConfidenceOk: Boolean = false,
+    val distractionType: DistractionType = DistractionType.NONE,
+    val distractionSide: String = "",
+    val distractionBox: RectF? = null
 )
 
 data class SensorState(
     val rollDegrees: Float = 0f,
     val pitchDegrees: Float = 0f,
+    val flatTiltDegrees: Float = 0f,      // total degrees away from strict 90° flat overhead
+    val flatRollDegrees: Float = 0f,      // left/right tilt when phone faces down at page
+    val flatPitchDegrees: Float = 0f,     // forward/back tilt when phone faces down at page
     val stabilityVariance: Float = 0f,
     val isStable: Boolean = true,
-    val isLevel: Boolean = true,
-    val isFlatForDocument: Boolean = false
+    val isLevel: Boolean = true,          // strict <= 4.0° upright
+    val isHorizonLevel: Boolean = true,   // pro <= 2.5° for landscape/architecture
+    val isFlatForDocument: Boolean = false // strict <= 5.0° total tilt overhead
 )
 
 data class ReadinessBreakdown(
@@ -135,6 +161,8 @@ data class GuidanceState(
     val isStable: Boolean = true,
     val isLowLight: Boolean = false,
     val isSharp: Boolean = true,
+    val distractionType: DistractionType = DistractionType.NONE,
+    val distractionBox: RectF? = null,
     val errorScore: Float = 1f
 ) {
     fun messageFor(lang: VoiceLanguage): String =
@@ -148,6 +176,9 @@ data class CameraUiState(
     val mode: PhotoMode = PhotoMode.SINGLE_PERSON,
     val language: VoiceLanguage = VoiceLanguage.HINDI,
     val autoCaptureEnabled: Boolean = true,
+    val autoSceneEnabled: Boolean = true,
+    val autoSwitchMode: Boolean = false,
+    val suggestedScene: SceneSuggestion? = null,
     val voiceEnabled: Boolean = true,
     val voiceSpeed: Float = 1.0f,
     val flashSetting: FlashSetting = FlashSetting.OFF,
@@ -159,6 +190,7 @@ data class CameraUiState(
     val showReadinessSheet: Boolean = false,
     val isFocused: Boolean = true,
     val selectedObjectIds: Set<Int> = emptySet(),
+    val ignoreDistraction: Boolean = false,
     val countdownSeconds: Int? = null,
     val guidance: GuidanceState = GuidanceState(),
     val capturedPhotoUri: Uri? = null,

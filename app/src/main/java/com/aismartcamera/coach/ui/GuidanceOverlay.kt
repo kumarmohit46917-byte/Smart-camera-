@@ -55,6 +55,7 @@ fun GuidanceOverlay(
     mode: PhotoMode,
     showGrid: Boolean,
     selectedObjectIds: Set<Int>,
+    ignoreDistraction: Boolean = false,
     countdownSeconds: Int?,
     modifier: Modifier = Modifier
 ) {
@@ -101,7 +102,8 @@ fun GuidanceOverlay(
             }
 
             // Horizon Level Indicator
-            val horizonColor = if (abs(guidance.rollDegrees) < 7.5f) CoachGreen else CoachYellow
+            val horizonLimit = if (mode in listOf(PhotoMode.NATURE, PhotoMode.LANDSCAPE, PhotoMode.ARCHITECTURE)) 2.5f else 4.0f
+            val horizonColor = if (abs(guidance.rollDegrees) <= horizonLimit) CoachGreen else CoachYellow
             val cx = w / 2f
             val cy = h / 2f
             rotate(degrees = -guidance.rollDegrees, pivot = Offset(cx, cy)) {
@@ -145,6 +147,21 @@ fun GuidanceOverlay(
                         )
                     )
                 }
+            }
+
+            // Highlight detected unwanted distraction with dashed red warning box
+            if (!ignoreDistraction && guidance.distractionBox != null) {
+                val d = guidance.distractionBox
+                drawRoundRect(
+                    color = CoachRed.copy(alpha = 0.88f),
+                    topLeft = Offset(d.left * w, d.top * h),
+                    size = Size(d.width() * w, d.height() * h),
+                    cornerRadius = CornerRadius(14f, 14f),
+                    style = Stroke(
+                        width = 5f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
+                    )
+                )
             }
 
             // If 2+ objects selected, show dashed union frame around all selected objects

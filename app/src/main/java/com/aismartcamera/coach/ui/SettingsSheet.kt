@@ -28,6 +28,8 @@ fun SettingsSheet(
     state: CameraUiState,
     onDismiss: () -> Unit,
     onToggleAutoCapture: () -> Unit,
+    onToggleAutoScene: () -> Unit,
+    onToggleAutoSwitchMode: () -> Unit,
     onToggleVoice: () -> Unit,
     onSetVoiceSpeed: (Float) -> Unit,
     onToggleGrid: () -> Unit,
@@ -49,6 +51,20 @@ fun SettingsSheet(
                 checked = state.autoCaptureEnabled,
                 onCheckedChange = { onToggleAutoCapture() }
             )
+            SettingToggleRow(
+                title = if (state.language == VoiceLanguage.HINDI) "ऑटो सीन पहचान (Auto Scene)" else "Auto Scene Detection",
+                subtitle = if (state.language == VoiceLanguage.HINDI) "फ़ूड, पेट, नेचर, डॉक्यूमेंट आदि खुद पहचाने" else "Detect food, pet, nature, document, etc.",
+                checked = state.autoSceneEnabled,
+                onCheckedChange = { onToggleAutoScene() }
+            )
+            if (state.autoSceneEnabled) {
+                SettingToggleRow(
+                    title = if (state.language == VoiceLanguage.HINDI) "मोड अपने-आप बदलें (Auto-Switch)" else "Auto-Switch Mode",
+                    subtitle = if (state.language == VoiceLanguage.HINDI) "OFF = सुझाव पिल दिखाए, ON = खुद बदले" else "OFF = show suggestion chip, ON = switch automatically",
+                    checked = state.autoSwitchMode,
+                    onCheckedChange = { onToggleAutoSwitchMode() }
+                )
+            }
             SettingToggleRow(
                 title = if (state.language == VoiceLanguage.HINDI) "आवाज गाइडेंस (Voice Coach)" else "Voice Guidance",
                 subtitle = if (state.language == VoiceLanguage.HINDI) "बोलकर स्टेप-बाय-स्टेप गाइड करे" else "Speak step-by-step coaching",

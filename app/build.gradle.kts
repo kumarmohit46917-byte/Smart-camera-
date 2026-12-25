@@ -69,10 +69,11 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraXVersion")
     implementation("androidx.camera:camera-view:$cameraXVersion")
 
-    // On-Device Google ML Kit (no cloud upload required)
+    // On-Device Google ML Kit (bundled, no cloud upload required)
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
     implementation("com.google.mlkit:object-detection:17.0.2")
+    implementation("com.google.mlkit:image-labeling:17.0.9")
 
     // Image loading for preview screen
     implementation("io.coil-kt:coil-compose:2.7.0")

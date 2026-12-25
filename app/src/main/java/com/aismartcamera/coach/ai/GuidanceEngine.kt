@@ -2,6 +2,7 @@ package com.aismartcamera.coach.ai
 
 import android.graphics.RectF
 import com.aismartcamera.coach.data.DirectionHint
+import com.aismartcamera.coach.data.DistractionType
 import com.aismartcamera.coach.data.GuidanceLevel
 import com.aismartcamera.coach.data.GuidanceState
 import com.aismartcamera.coach.data.LightingType
@@ -22,7 +23,8 @@ object GuidanceEngine {
         isFocused: Boolean,
         selectedObjectIds: Set<Int> = emptySet(),
         previousKey: String = "",
-        previousErrorScore: Float = 1f
+        previousErrorScore: Float = 1f,
+        ignoreDistraction: Boolean = false
     ): GuidanceState {
 
         val selectedItems = if (selectedObjectIds.isNotEmpty()) {
@@ -61,14 +63,29 @@ object GuidanceEngine {
             PhotoMode.NIGHT -> !quality.isOverExposed
             else -> !quality.isLowLight && !quality.isOverExposed && !quality.isBacklit
         }
-        val checkBg = when (mode) {
-            PhotoMode.SINGLE_PERSON, PhotoMode.SELFIE, PhotoMode.PRODUCT, PhotoMode.OBJECT -> !quality.isBackgroundBusy
+        val hasObjectDistraction = !ignoreDistraction &&
+            selectedObjectIds.isEmpty() &&
+            mode in listOf(PhotoMode.SINGLE_PERSON, PhotoMode.SELFIE, PhotoMode.FULL_BODY) &&
+            subject.distractionType != DistractionType.NONE
+
+        val checkBg = when {
+            ignoreDistraction || selectedObjectIds.isNotEmpty() -> true
+            hasObjectDistraction -> false
+            mode in listOf(PhotoMode.SINGLE_PERSON, PhotoMode.SELFIE) -> !quality.isBackgroundBusy
             else -> true
         }
         val checkStable = sensor.isStable
-        val checkSharp = if (mode == PhotoMode.NIGHT) quality.sharpnessVariance > 90f else quality.isSharp
+        val checkSharp = when (mode) {
+            PhotoMode.NIGHT -> quality.sharpnessVariance > 90f
+            PhotoMode.DOCUMENT -> quality.sharpnessVariance > 190f
+            else -> quality.isSharp
+        }
         val checkFocus = isFocused
-        var checkTilt = if (mode == PhotoMode.DOCUMENT) sensor.isFlatForDocument else sensor.isLevel
+        var checkTilt = when (mode) {
+            PhotoMode.DOCUMENT -> sensor.isFlatForDocument
+            PhotoMode.NATURE, PhotoMode.LANDSCAPE, PhotoMode.ARCHITECTURE -> sensor.isHorizonLevel
+            else -> sensor.isLevel
+        }
         var checkFraming = false
         var errorScore = 0.6f
 
@@ -293,10 +310,14 @@ object GuidanceEngine {
             }
 
             PhotoMode.NATURE, PhotoMode.LANDSCAPE, PhotoMode.ARCHITECTURE -> {
-                errorScore = (abs(sensor.rollDegrees) / 20f).coerceIn(0f, 1f)
-                if (!sensor.isLevel) {
+                val rollAbs = abs(sensor.rollDegrees)
+                errorScore = (rollAbs / 12f).coerceIn(0f, 1f)
+                if (!sensor.isHorizonLevel) {
                     level = GuidanceLevel.ADJUST; direction = DirectionHint.TILT_LEVEL
-                    msgHi = "Horizon टेढ़ा है — फोन को बिल्कुल सीधा रखिए"; msgEn = "Tilted horizon — level your phone"; key = "tilt"
+                    val deg = rollAbs.toInt().coerceAtLeast(3)
+                    msgHi = "Horizon लगभग ${deg}° टेढ़ा है — फोन बिल्कुल सीधा रखिए"
+                    msgEn = "Horizon tilted ~${deg}° — level your phone"
+                    key = "tilt"
                 } else {
                     checkFraming = true
                 }
@@ -314,15 +335,62 @@ object GuidanceEngine {
 
             PhotoMode.DOCUMENT -> {
                 checkTilt = sensor.isFlatForDocument
-                errorScore = if (!sensor.isFlatForDocument) 0.7f else (0.15f - quality.documentEdgeScore).coerceAtLeast(0f)
+                val skewAbs = abs(quality.documentSkewDegrees)
+                val flatDeg = sensor.flatTiltDegrees.toInt().coerceAtLeast(6)
+                errorScore = when {
+                    !sensor.isFlatForDocument -> (sensor.flatTiltDegrees / 25f).coerceIn(0.45f, 1f)
+                    quality.documentEdgesClipped -> 0.65f
+                    skewAbs > 4.5f -> (skewAbs / 20f).coerceIn(0.35f, 0.9f)
+                    quality.documentShadowScore > 0.48f -> 0.42f
+                    else -> (0.15f - quality.documentEdgeScore).coerceAtLeast(0f)
+                }
                 when {
                     !sensor.isFlatForDocument -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.TILT_LEVEL
-                        msgHi = "फोन कागज के ऊपर बिल्कुल 90° सीधा रखिए"; msgEn = "Hold phone flat at 90° above page"; key = "doc_flat"
+                        val hintPair = when {
+                            abs(sensor.flatRollDegrees) >= abs(sensor.flatPitchDegrees) && sensor.flatRollDegrees > 0f ->
+                                "बाईं ओर थोड़ा ऊपर उठाएं (${flatDeg}° झुका है)" to "Lift left side up (~${flatDeg}° tilted)"
+                            abs(sensor.flatRollDegrees) >= abs(sensor.flatPitchDegrees) ->
+                                "दाईं ओर थोड़ा ऊपर उठाएं (${flatDeg}° झुका है)" to "Lift right side up (~${flatDeg}° tilted)"
+                            sensor.flatPitchDegrees > 0f ->
+                                "फोन आगे से थोड़ा ऊपर उठाएं (${flatDeg}° झुका है)" to "Tilt top edge up (~${flatDeg}° tilted)"
+                            else ->
+                                "फोन नीचे से थोड़ा ऊपर उठाएं (${flatDeg}° झुका है)" to "Tilt bottom edge up (~${flatDeg}° tilted)"
+                        }
+                        msgHi = "डॉक्यूमेंट के लिए 90° सीधा रखें — ${hintPair.first}"
+                        msgEn = "Hold flat at 90° — ${hintPair.second}"
+                        key = "doc_flat"
+                    }
+                    quality.documentEdgesClipped -> {
+                        level = GuidanceLevel.ADJUST; direction = DirectionHint.MOVE_BACK
+                        msgHi = "कागज किनारे से कट रहा है — फोन थोड़ा ऊपर उठाएं"
+                        msgEn = "Document edge clipped — pull phone slightly higher"
+                        key = "doc_clipped"
                     }
                     quality.documentEdgeScore < 0.08f -> {
                         level = GuidanceLevel.ADJUST; direction = DirectionHint.MOVE_BACK
-                        msgHi = "कागज के चारों कोने फ्रेम में लाइए"; msgEn = "Fit all 4 document corners inside"; key = "doc_edges"
+                        msgHi = "कागज के चारों कोने फ्रेम में लाएं (गहरे टेबल पर रखें तो बेहतर)"
+                        msgEn = "Fit all 4 document corners inside (use contrasting surface)"
+                        key = "doc_edges"
+                    }
+                    skewAbs > 4.5f -> {
+                        val sDeg = skewAbs.toInt().coerceAtLeast(5)
+                        level = GuidanceLevel.ADJUST; direction = DirectionHint.TILT_LEVEL
+                        msgHi = "कागज लगभग ${sDeg}° टेढ़ा है — फोन को सीधा घुमाकर मिलाएं"
+                        msgEn = "Document is skewed ~${sDeg}° — rotate phone to align straight"
+                        key = "doc_skew"
+                    }
+                    quality.clippedHighlightFraction > 0.10f -> {
+                        level = GuidanceLevel.ADJUST; direction = DirectionHint.NONE
+                        msgHi = "कागज पर तेज़ चमक (glare) है — लाइट या कोण हल्का बदलें"
+                        msgEn = "Glare on paper — shift angle or soften light"
+                        key = "doc_glare"
+                    }
+                    quality.documentShadowScore > 0.48f -> {
+                        level = GuidanceLevel.ADJUST; direction = DirectionHint.NONE
+                        msgHi = "कागज पर परछाई पड़ रही है — लाइट की दिशा बदलकर थोड़ा साइड से पकड़ें"
+                        msgEn = "Shadow falling on page — step slightly aside from light"
+                        key = "doc_shadow"
                     }
                     else -> checkFraming = true
                 }
@@ -333,7 +401,7 @@ object GuidanceEngine {
         if (checkFraming) {
             errorScore = 0.1f
             when {
-                mode != PhotoMode.DOCUMENT && abs(sensor.rollDegrees) > 7.5f -> {
+                mode != PhotoMode.DOCUMENT && abs(sensor.rollDegrees) > 4.0f -> {
                     level = GuidanceLevel.ADJUST; direction = DirectionHint.TILT_LEVEL
                     msgHi = "फोन को सीधा रखिए"; msgEn = "Keep the phone level"; key = "tilt_level"
                 }
@@ -350,9 +418,31 @@ object GuidanceEngine {
                     msgHi = "इमेज सॉफ्ट है — स्थिर रखकर टैप-फोकस करें"; msgEn = "Soft focus — hold still or tap subject"; key = "blur"
                 }
                 !checkBg -> {
-                    // Advisory warning (doesn't hard-block capture but helps improve shot!)
                     level = GuidanceLevel.ADJUST; direction = DirectionHint.NONE
-                    msgHi = "पीछे बैकग्राउंड बिखरा है — साफ़ जगह चुनें तो बेहतर रहेगा"; msgEn = "Busy background detected — cleaner spot improves shot"; key = "bg_busy"
+                    when (subject.distractionType) {
+                        DistractionType.BEHIND_HEAD -> {
+                            msgHi = "सिर के ठीक पीछे कुछ आ रहा है — अच्छा नहीं लगेगा, थोड़ा साइड हटें या हटा दें"
+                            msgEn = "Distraction behind head — step slightly aside or remove it"
+                            key = "dist_head"
+                        }
+                        DistractionType.EDGE_INTRUSION -> {
+                            val sideHi = if (subject.distractionSide == "left") "बाईं" else "दाईं"
+                            val sideEn = if (subject.distractionSide == "left") "left" else "right"
+                            msgHi = "$sideHi तरफ़ किनारे पर कुछ अनचाहा आ रहा है — हटाएं या फ्रेम घुमाएं"
+                            msgEn = "Unwanted object on $sideEn edge — remove it or reframe"
+                            key = "dist_edge"
+                        }
+                        DistractionType.FOREGROUND_BLOCK -> {
+                            msgHi = "आगे कुछ रुकावट है जिससे फोटो अच्छा नहीं लगेगा — इसे हटा दें"
+                            msgEn = "Foreground distraction detected — move it out of the way"
+                            key = "dist_front"
+                        }
+                        else -> {
+                            msgHi = "पीछे बैकग्राउंड बिखरा है — साफ़ जगह चुनें (या 'ऐसे ही रखें' दबाएं)"
+                            msgEn = "Busy background — cleaner spot looks better (or tap Keep)"
+                            key = "bg_busy"
+                        }
+                    }
                 }
                 quality.lightingType == LightingType.UNEVEN_SIDE_LEFT || quality.lightingType == LightingType.UNEVEN_SIDE_RIGHT -> {
                     level = GuidanceLevel.PERFECT; direction = DirectionHint.NONE
@@ -452,6 +542,8 @@ object GuidanceEngine {
             isStable = sensor.isStable,
             isLowLight = quality.isLowLight,
             isSharp = quality.isSharp,
+            distractionType = subject.distractionType,
+            distractionBox = subject.distractionBox,
             errorScore = errorScore
         )
     }
